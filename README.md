@@ -238,6 +238,98 @@ The dashboard JSON (`deploy/03-grafana/instance/dashboards/latency-api-dashboard
 `datasource` variable. You can import it into any Grafana that has a Prometheus/Thanos
 datasource able to see `hpa-demo`.
 
+### Viewing the custom metric in the OpenShift console
+
+You can query everything without Grafana:
+
+- **Developer perspective:** **Observe → Metrics → Custom query**, with project `hpa-demo` selected.
+  Queries are automatically limited to the project, so you can leave out `namespace="hpa-demo"`.
+- **Administrator perspective:** **Observe → Metrics**. Keep the `namespace="hpa-demo"` filter, because it
+  queries the whole cluster.
+
+Paste an expression and click **Run queries**. To compare series, add several queries to the same chart
+with **Add query**. Histogram `le` values are in **seconds**: `le="0.2"` means 200 ms.
+
+**The HPA input** (exactly what the KEDA ScaledObject queries)
+
+```promql
+# Average response time across all pods, last 1m, in ms (target: 200)
+1000 * sum(rate(app_api_response_time_seconds_sum{namespace="hpa-demo",service="latency-api"}[1m]))
+  / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace="hpa-demo",service="latency-api"}[1m])), 0.001)
+
+# Same per pod (what the prometheus-adapter option feeds to the HPA)
+1000 * sum by (pod) (rate(app_api_response_time_seconds_sum{namespace="hpa-demo"}[1m]))
+  / clamp_min(sum by (pod) (rate(app_api_response_time_seconds_count{namespace="hpa-demo"}[1m])), 0.001)
+```
+
+**Latency**
+
+```promql
+# Average by endpoint, ms
+1000 * sum by (method, uri) (rate(app_api_response_time_seconds_sum{namespace="hpa-demo"}[1m]))
+  / clamp_min(sum by (method, uri) (rate(app_api_response_time_seconds_count{namespace="hpa-demo"}[1m])), 0.001)
+
+# p95 in ms (swap 0.95 for 0.5 or 0.99)
+1000 * histogram_quantile(0.95, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace="hpa-demo"}[1m])))
+
+# p95 per pod
+1000 * histogram_quantile(0.95, sum by (pod, le) (rate(app_api_response_time_seconds_bucket{namespace="hpa-demo"}[1m])))
+
+# % of requests answered within 200 ms over 5m (SLO view)
+100 * sum(rate(app_api_response_time_seconds_bucket{namespace="hpa-demo", le="0.2"}[5m]))
+  / sum(rate(app_api_response_time_seconds_count{namespace="hpa-demo"}[5m]))
+
+# Slowest single request per pod in the recent window, ms
+1000 * max by (pod) (app_api_response_time_seconds_max{namespace="hpa-demo"})
+```
+
+**Traffic and errors**
+
+```promql
+# Raw counters: one series per pod / method / uri / status (since pod start)
+app_api_response_time_seconds_count{namespace="hpa-demo"}
+
+# Requests per second: total, per pod, per endpoint + status
+sum(rate(app_api_response_time_seconds_count{namespace="hpa-demo"}[1m]))
+sum by (pod) (rate(app_api_response_time_seconds_count{namespace="hpa-demo"}[1m]))
+sum by (method, uri, status) (rate(app_api_response_time_seconds_count{namespace="hpa-demo"}[1m]))
+
+# Calls per endpoint in the last hour, across all pods (handles pod restarts)
+sum by (method, uri) (increase(app_api_response_time_seconds_count{namespace="hpa-demo"}[1h]))
+
+# 5xx error rate, %
+100 * sum(rate(app_api_response_time_seconds_count{namespace="hpa-demo", status=~"5.."}[1m]))
+  / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace="hpa-demo"}[1m])), 0.001)
+```
+
+**Load inside each pod** (gauges sampled at scrape time)
+
+```promql
+app_api_inflight_requests{namespace="hpa-demo"}           # requests in progress
+app_simulation_request_rate{namespace="hpa-demo"}         # the pod's own 5s req/s estimate (drives latency)
+app_simulation_queue_depth{namespace="hpa-demo"}          # waiting for a worker (only at extreme load)
+app_simulation_busy_workers{namespace="hpa-demo"}         # of app_simulation_max_concurrency
+app_simulation_base_latency_milliseconds{namespace="hpa-demo"}   # current base latency setting
+```
+
+**Autoscaling** (kube-state-metrics)
+
+```promql
+kube_horizontalpodautoscaler_status_current_replicas{namespace="hpa-demo"}
+kube_horizontalpodautoscaler_status_desired_replicas{namespace="hpa-demo"}
+kube_deployment_status_replicas_ready{namespace="hpa-demo", deployment="latency-api"}
+```
+
+**Compare with Spring Boot's built-in timer** (should track the custom metric closely)
+
+```promql
+1000 * sum(rate(http_server_requests_seconds_sum{namespace="hpa-demo", uri=~"/api/products.*"}[1m]))
+  / clamp_min(sum(rate(http_server_requests_seconds_count{namespace="hpa-demo", uri=~"/api/products.*"}[1m])), 0.001)
+```
+
+The `app_api_*` series only appear after the first `/api` request since a pod started. If a
+query returns nothing, send some traffic: `./loadtest/run-local.sh smoke`.
+
 ### Step 4: load test the HPA
 
 The bench lives in `loadtest/` and runs in its own namespace, so it can be deployed and torn
