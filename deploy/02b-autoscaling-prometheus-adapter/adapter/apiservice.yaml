@@ -1,0 +1,35 @@
+# Registers the adapter as the custom.metrics.k8s.io API. OpenShift's built-in
+# monitoring only serves metrics.k8s.io (resource metrics), and KEDA serves
+# external.metrics.k8s.io, so this group is free on a standard cluster.
+# The service-ca operator injects caBundle via the annotation.
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1beta1.custom.metrics.k8s.io
+  annotations:
+    service.beta.openshift.io/inject-cabundle: "true"
+spec:
+  group: custom.metrics.k8s.io
+  version: v1beta1
+  groupPriorityMinimum: 100
+  versionPriority: 100
+  service:
+    name: prometheus-adapter
+    namespace: custom-metrics-adapter
+    port: 443
+---
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1beta2.custom.metrics.k8s.io
+  annotations:
+    service.beta.openshift.io/inject-cabundle: "true"
+spec:
+  group: custom.metrics.k8s.io
+  version: v1beta2
+  groupPriorityMinimum: 100
+  versionPriority: 200
+  service:
+    name: prometheus-adapter
+    namespace: custom-metrics-adapter
+    port: 443

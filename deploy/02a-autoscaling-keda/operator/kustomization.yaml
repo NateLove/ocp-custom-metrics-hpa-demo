@@ -1,0 +1,8 @@
+# Installs the Red Hat Custom Metrics Autoscaler Operator (KEDA) - the supported
+# way to autoscale on Prometheus metrics in OpenShift.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - operatorgroup.yaml
+  - subscription.yaml

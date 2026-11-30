@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: latency-api
+  labels:
+    app: latency-api
+    app.kubernetes.io/name: latency-api
+    app.kubernetes.io/part-of: hpa-demo
+  annotations:
+    # Redeploy automatically when a new build lands in the ImageStream
+    image.openshift.io/triggers: >-
+      [{"from":{"kind":"ImageStreamTag","name":"latency-api:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"latency-api\")].image"}]
+spec:
+  # `replicas` intentionally omitted: the HPA owns the replica count, and leaving it
+  # out stops `oc apply` / GitOps from resetting it on every sync.
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: latency-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: latency-api
+        app.kubernetes.io/name: latency-api
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: latency-api
+          image: image-registry.openshift-image-registry.svc:5000/hpa-demo/latency-api:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Load-simulation knobs (see app/src/main/resources/application.yaml)
+            - name: DEMO_SIMULATION_BASE_LATENCY_MS
+              value: "20"
+            - name: DEMO_SIMULATION_LATENCY_PER_RPS_MS
+              value: "1.0"
+            - name: DEMO_SIMULATION_JITTER_MS
+              value: "5"
+            - name: DEMO_SIMULATION_MAX_CONCURRENCY
+              value: "64"
+          resources:
+            requests:
+              cpu: 200m
+              memory: 384Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # give the router/endpoints time to drop the pod before shutdown
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault

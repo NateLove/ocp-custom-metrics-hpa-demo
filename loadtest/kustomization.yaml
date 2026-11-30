@@ -1,0 +1,18 @@
+# In-cluster test bench: runs k6 as a Job in its own namespace, hitting the
+# latency-api Service directly (no router in the path).
+#   oc apply -k loadtest/          (or ./loadtest/run-in-cluster.sh)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: hpa-demo-loadtest
+resources:
+  - openshift/namespace.yaml
+  - openshift/k6-job.yaml
+
+configMapGenerator:
+  - name: k6-scripts
+    files:
+      - k6/hpa-ramp.js
+      - k6/smoke.js
+
+generatorOptions:
+  disableNameSuffixHash: true

@@ -1,0 +1,61 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6-hpa-ramp
+  labels:
+    app: k6-loadtest
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: k6-loadtest
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          # Pin to a specific tag for repeatable demos
+          image: docker.io/grafana/k6:latest
+          args: ["run", "/scripts/hpa-ramp.js"]
+          env:
+            - name: BASE_URL
+              value: http://latency-api.hpa-demo.svc.cluster.local:8080
+            - name: PEAK_RPS
+              value: "600"
+            - name: STEP_DURATION
+              value: 3m
+            - name: HOLD_DURATION
+              value: 5m
+            - name: COOLDOWN
+              value: 5m
+            - name: K6_NO_USAGE_REPORT
+              value: "true"
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 500m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: scripts
+          configMap:
+            name: k6-scripts
+        - name: tmp
+          emptyDir: {}

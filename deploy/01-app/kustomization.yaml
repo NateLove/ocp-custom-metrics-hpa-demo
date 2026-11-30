@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: hpa-demo
+
+resources:
+  - namespace.yaml
+  - imagestream.yaml
+  - buildconfig.yaml
+  - deployment.yaml
+  - service.yaml
+  - route.yaml
+  - servicemonitor.yaml
+
+# Using an external registry (quay.io etc.) instead of the in-cluster build?
+# Uncomment and set your image, then you can skip the BuildConfig step.
+# images:
+#   - name: image-registry.openshift-image-registry.svc:5000/hpa-demo/latency-api
+#     newName: quay.io/<your-org>/latency-api
+#     newTag: "1.0.0"

@@ -1,0 +1,62 @@
+# KEDA creates and manages an HPA named `keda-hpa-latency-api` from this object.
+# The trigger query returns the request-weighted average response time (ms)
+# of the latency-api pods over the last minute, from the custom metric
+# app_api_response_time_seconds published by the app.
+#
+# metricType: Value -> HPA computes desired = ceil(currentReplicas * value / threshold).
+# That is the right mode for latency (a per-request average that should go DOWN as
+# replicas go UP). AverageValue would divide the value by the replica count, which
+# only makes sense for totals like "total requests/sec".
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: latency-api
+  labels:
+    app: latency-api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: latency-api
+  minReplicaCount: 1
+  maxReplicaCount: 10
+  pollingInterval: 15
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          selectPolicy: Max
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 15
+            - type: Pods
+              value: 2
+              periodSeconds: 15
+        scaleDown:
+          # Short for demo purposes (default is 300s)
+          stabilizationWindowSeconds: 120
+          selectPolicy: Max
+          policies:
+            - type: Percent
+              value: 50
+              periodSeconds: 30
+  triggers:
+    - type: prometheus
+      name: avg-response-time-ms
+      metricType: Value
+      authenticationRef:
+        name: keda-trigger-auth-prometheus
+      metadata:
+        serverAddress: https://thanos-querier.openshift-monitoring.svc.cluster.local:9092
+        namespace: hpa-demo
+        authModes: bearer
+        # HPA target: 200 ms average response time
+        threshold: "200"
+        query: >-
+          (
+            1000 * sum(rate(app_api_response_time_seconds_sum{namespace="hpa-demo",service="latency-api"}[1m]))
+            /
+            clamp_min(sum(rate(app_api_response_time_seconds_count{namespace="hpa-demo",service="latency-api"}[1m])), 0.001)
+          ) or vector(0)

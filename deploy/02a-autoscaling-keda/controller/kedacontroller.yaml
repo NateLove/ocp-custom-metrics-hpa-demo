@@ -1,0 +1,15 @@
+# Apply after the operator CSV is Succeeded:
+#   oc -n openshift-keda get csv
+apiVersion: keda.sh/v1alpha1
+kind: KedaController
+metadata:
+  name: keda
+  namespace: openshift-keda
+spec:
+  watchNamespace: ""
+  operator:
+    logLevel: info
+    logEncoder: console
+  metricsServer:
+    logLevel: "0"
+  serviceAccount: {}

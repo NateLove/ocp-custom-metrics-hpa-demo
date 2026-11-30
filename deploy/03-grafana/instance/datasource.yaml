@@ -1,0 +1,32 @@
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDatasource
+metadata:
+  name: thanos-querier
+  namespace: hpa-demo-grafana
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: hpa-demo
+  valuesFrom:
+    - targetPath: secureJsonData.httpHeaderValue1
+      valueFrom:
+        secretKeyRef:
+          name: grafana-thanos-reader-token
+          key: token
+  datasource:
+    name: OpenShift Thanos
+    uid: openshift-thanos
+    type: prometheus
+    access: proxy
+    url: https://thanos-querier.openshift-monitoring.svc.cluster.local:9091
+    isDefault: true
+    editable: false
+    jsonData:
+      httpHeaderName1: Authorization
+      # thanos-querier is signed by the cluster service CA; skip verify keeps
+      # the demo simple. For production, mount the service CA instead.
+      tlsSkipVerify: true
+      timeInterval: 15s
+      httpMethod: POST
+    secureJsonData:
+      httpHeaderValue1: "Bearer ${token}"

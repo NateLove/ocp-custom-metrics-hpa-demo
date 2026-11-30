@@ -1,0 +1,30 @@
+# Grafana reads from Thanos Querier (port 9091) with this SA's token.
+# cluster-monitoring-view gives read access to platform metrics (kube-state-metrics
+# HPA/replica series, cAdvisor CPU) as well as user-workload metrics.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: grafana-thanos-reader
+  namespace: hpa-demo-grafana
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-thanos-reader-token
+  namespace: hpa-demo-grafana
+  annotations:
+    kubernetes.io/service-account.name: grafana-thanos-reader
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hpa-demo-grafana-cluster-monitoring-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-monitoring-view
+subjects:
+  - kind: ServiceAccount
+    name: grafana-thanos-reader
+    namespace: hpa-demo-grafana

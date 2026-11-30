@@ -1,0 +1,18 @@
+# Enables monitoring for user-defined projects so the ServiceMonitor in 01-app
+# is scraped by the user-workload Prometheus and the data is queryable through
+# thanos-querier.
+#
+# WARNING: if your cluster already has a cluster-monitoring-config ConfigMap,
+# do NOT apply this file (it would overwrite existing settings). Instead merge:
+#
+#   oc -n openshift-monitoring edit configmap cluster-monitoring-config
+#   # add under data.config.yaml:   enableUserWorkload: true
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-monitoring-config
+  namespace: openshift-monitoring
+data:
+  config.yaml: |
+    enableUserWorkload: true

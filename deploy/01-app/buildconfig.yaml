@@ -1,0 +1,23 @@
+# Binary Docker build: uploads ./app and builds it with app/Dockerfile.
+#   oc -n hpa-demo start-build latency-api --from-dir=app --follow
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: latency-api
+  labels:
+    app: latency-api
+spec:
+  source:
+    type: Binary
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: latency-api:latest
+  resources:
+    limits:
+      memory: 2Gi
+  runPolicy: Serial

@@ -1,0 +1,306 @@
+# OpenShift Custom-Metric HPA Demo (Spring Boot)
+
+A Spring Boot REST API that publishes a **custom response-time metric**, plus
+everything needed to make an OpenShift HPA scale on it, a **Grafana dashboard**
+to watch it happen, and a separate **k6 test bench** to drive load.
+
+```mermaid
+flowchart LR
+  k6[k6 test bench<br/>loadtest/] -->|HTTP load| app[latency-api pods<br/>/api/products]
+  app -->|/actuator/prometheus<br/>app_api_response_time_seconds| uwm[User Workload<br/>Prometheus]
+  uwm --> thanos[Thanos Querier]
+  thanos -->|:9092 tenancy| keda[Custom Metrics Autoscaler<br/>external.metrics.k8s.io]
+  thanos -->|:9091| adapter[prometheus-adapter<br/>custom.metrics.k8s.io]
+  keda --> hpa[HPA]
+  adapter -.alternative.-> hpa
+  hpa -->|scale| app
+  thanos --> grafana[Grafana dashboard]
+```
+
+## What's in the repo
+
+```
+app/                                   Spring Boot 3.5 / Java 21 app + Dockerfile (UBI 9)
+deploy/
+  00-user-workload-monitoring/         enable monitoring for user-defined projects
+  01-app/                              Namespace, BuildConfig, ImageStream, Deployment, Service, Route, ServiceMonitor
+  02a-autoscaling-keda/                Option A (Red Hat supported): Custom Metrics Autoscaler + ScaledObject
+  02b-autoscaling-prometheus-adapter/  Option B (community): prometheus-adapter + plain autoscaling/v2 HPA
+  03-grafana/                          Grafana Operator, Grafana instance, Thanos datasource, dashboard
+loadtest/                              k6 scripts, in-cluster Job, run/watch helpers
+scripts/verify-metrics.sh              checks every hop of the metric pipeline
+```
+
+## The app
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/products?q=&limit=` | list or search products |
+| `GET /api/products/{id}` | get one product |
+| `POST /api/products` | create (`{"name","category","price","stock"}`) |
+| `PUT /api/products/{id}` / `DELETE /api/products/{id}` | update / delete |
+| `GET, PUT /api/admin/simulation` | view or change the latency simulation on the pod that receives the call |
+| `/actuator/prometheus`, `/actuator/health/{liveness,readiness}` | metrics and probes |
+
+### The custom metric
+
+`ResponseTimeMetricsFilter` wraps every `/api/**` request (except `/api/admin/**`) in a
+Micrometer timer named `app.api.response.time`, tagged with `method`, `uri` (the route template, e.g.
+`/api/products/{id}`), `status`, and `outcome`. It's exported as:
+
+| Series | Use |
+|---|---|
+| `app_api_response_time_seconds_count` | request count → request rate |
+| `app_api_response_time_seconds_sum` | total time → **average latency = rate(sum)/rate(count)** (the HPA input) |
+| `app_api_response_time_seconds_bucket` | SLO buckets 25 ms – 10 s → p50/p95/p99 |
+| `app_api_response_time_seconds_max` | max |
+| `app_api_inflight_requests` | gauge of in-flight requests |
+| `app_simulation_*` | simulation internals (per-pod request rate, queue depth, busy workers) |
+
+### Why the latency responds to load
+
+The demo needs latency that rises with load and falls when pods are added. Each pod simulates
+this with:
+
+```
+serviceTime = base-latency-ms + latency-per-rps-ms × (req/s hitting this pod) ± jitter
+```
+
+Defaults are 20 ms + 1 ms per req/s: 50 rps/pod ≈ 70 ms, 100 ≈ 120 ms, 180 ≈ **200 ms (the HPA target)**.
+
+Latency is deliberately close to **linear in per-pod load**. The HPA's formula,
+`desired = ceil(current × metric / target)`, assumes that doubling replicas roughly halves the
+metric. A hard "fixed capacity, then queue" model jumps sharply at saturation, and the HPA
+reacts by scaling up and down repeatedly. A `max-concurrency` semaphore (64) still adds real
+queueing at extreme load.
+
+You can change all of these with `DEMO_SIMULATION_*` env vars on the Deployment, or at runtime:
+
+```bash
+ROUTE=$(oc -n hpa-demo get route latency-api -o jsonpath='{.spec.host}')
+curl -sk -X PUT -H 'Content-Type: application/json' \
+  -d '{"baseLatencyMs":150}' https://$ROUTE/api/admin/simulation   # only hits one pod
+```
+
+### Run locally
+
+```bash
+cd app
+mvn spring-boot:run
+curl localhost:8080/api/products/1
+curl -s localhost:8080/actuator/prometheus | grep app_api_response_time
+# or with the container
+podman build -t latency-api:local . && podman run --rm -p 8080:8080 latency-api:local
+```
+
+---
+
+## Deploy on OpenShift
+
+Prerequisites: OCP 4.14+, `oc` logged in as cluster-admin (operators, APIService, and
+cluster-scoped RBAC need it), and access to `redhat-operators` and `community-operators`.
+
+### Step 0: enable user-workload monitoring
+
+```bash
+oc -n openshift-monitoring get configmap cluster-monitoring-config -o yaml   # does it exist?
+# If NOT:
+oc apply -f deploy/00-user-workload-monitoring/cluster-monitoring-config.yaml
+# If it DOES exist, merge "enableUserWorkload: true" into data.config.yaml instead.
+
+oc -n openshift-user-workload-monitoring get pods     # wait for prometheus-user-workload-*
+```
+
+### Step 1: build and deploy the app
+
+**Option 1: in-cluster build (no registry needed)**
+
+```bash
+oc apply -k deploy/01-app
+oc -n hpa-demo start-build latency-api --from-dir=app --follow
+oc -n hpa-demo rollout status deploy/latency-api
+```
+
+The ImageStream trigger on the Deployment rolls it out automatically when the build finishes.
+
+**Option 2: build with podman and push to your registry**
+
+```bash
+podman build -t quay.io/<org>/latency-api:1.0.0 app/
+podman push quay.io/<org>/latency-api:1.0.0
+# uncomment the `images:` block in deploy/01-app/kustomization.yaml, then:
+oc apply -k deploy/01-app
+```
+
+Smoke-test it, then confirm Prometheus is scraping it:
+
+```bash
+./loadtest/run-local.sh smoke
+./scripts/verify-metrics.sh        # steps 1-3 should show data
+```
+
+You can also open **Console → Observe → Metrics** in the `hpa-demo` project and run
+`app_api_response_time_seconds_count`.
+
+### Step 2: wire the custom metric into an HPA (choose ONE option)
+
+> Don't run both options against the same Deployment. Two HPAs targeting one Deployment will fight.
+
+#### Option A: Custom Metrics Autoscaler / KEDA (Red Hat supported, recommended)
+
+KEDA queries Thanos Querier with a namespace-scoped token. It serves the result on
+`external.metrics.k8s.io` and creates and owns an HPA named `keda-hpa-latency-api`.
+
+```bash
+# 1. Operator
+oc apply -k deploy/02a-autoscaling-keda/operator
+oc -n openshift-keda get csv -w                      # wait for Succeeded
+
+# 2. Controller (KEDA operator + metrics API server)
+oc apply -f deploy/02a-autoscaling-keda/controller/kedacontroller.yaml
+oc -n openshift-keda get pods                        # keda-operator, keda-metrics-apiserver, keda-admission
+
+# 3. Thanos reader SA + token + TriggerAuthentication + ScaledObject
+oc apply -k deploy/02a-autoscaling-keda/scaledobject
+oc -n hpa-demo get scaledobject latency-api          # READY=True, ACTIVE=True once metric flows
+oc -n hpa-demo get hpa keda-hpa-latency-api
+```
+
+These are the OCP resources it adds and what each one does:
+
+| Resource | Purpose |
+|---|---|
+| `ServiceAccount thanos` + token `Secret` | identity used to query Thanos |
+| `Role/RoleBinding thanos-metrics-reader` | lets that SA read metrics for **this namespace only** via the `:9092` tenancy port |
+| `TriggerAuthentication` | gives KEDA the bearer token and CA |
+| `ScaledObject` | PromQL query, `threshold: "200"` (ms), `metricType: Value`, min 1 / max 10, scale behavior |
+
+`metricType: Value` matters here. Latency is an average that should go **down** as replicas
+go up, so the HPA uses the value as-is. With `AverageValue` the HPA would divide it by the
+replica count, which is only right for totals such as total req/s.
+
+#### Option B: prometheus-adapter + plain HPA (community, not supported)
+
+This exposes a true per-pod custom metric, `app_api_response_time_avg_ms`, on
+`custom.metrics.k8s.io`. A vanilla `autoscaling/v2` HPA then uses it with `type: Pods`.
+
+```bash
+oc apply -k deploy/02b-autoscaling-prometheus-adapter/adapter
+oc -n custom-metrics-adapter rollout status deploy/prometheus-adapter
+oc get apiservice v1beta1.custom.metrics.k8s.io       # AVAILABLE=True
+
+# Metric visible through the API?
+oc get --raw "/apis/custom.metrics.k8s.io/v1beta1/namespaces/hpa-demo/pods/*/app_api_response_time_avg_ms" | jq .
+
+oc apply -f deploy/02b-autoscaling-prometheus-adapter/hpa/hpa.yaml
+oc -n hpa-demo get hpa latency-api
+```
+
+The adapter reads Thanos on `:9091` as a SA bound to `cluster-monitoring-view`. It gets a
+serving certificate from the service-ca operator, and the `APIService` CA bundle is injected
+automatically. The rule in `adapter/configmap.yaml` also exposes `app_api_requests_per_second`
+if you want a second metric.
+
+### Step 3: Grafana dashboard
+
+```bash
+oc apply -k deploy/03-grafana/operator
+oc -n hpa-demo-grafana get csv -w                    # wait for grafana-operator Succeeded
+
+oc apply -k deploy/03-grafana/instance
+oc -n hpa-demo-grafana get grafana,grafanadatasource,grafanadashboard
+
+# URL + login
+oc -n hpa-demo-grafana get route -o jsonpath='{.items[0].spec.host}{"\n"}'
+oc -n hpa-demo-grafana get secret grafana-admin-credentials \
+  -o go-template='{{index .data "GF_SECURITY_ADMIN_USER" | base64decode}} / {{index .data "GF_SECURITY_ADMIN_PASSWORD" | base64decode}}{{"\n"}}'
+```
+
+Open the dashboard **Latency API - Custom Metric HPA**. It has:
+
+- **Autoscaling overview**: ready replicas, HPA desired replicas, the HPA input metric, p95, req/s, 5xx %
+- **Avg response time vs HPA target**: overall (the exact HPA input) and per pod, with a target line (`target_ms` variable)
+- **Replicas: ready vs desired vs max/min** from kube-state-metrics (works for either HPA option), plus annotations on scaling events
+- Percentiles, req/s per pod (stacked, so you can watch load spread onto new pods), by endpoint and status, in-flight and queued requests, and the built-in `http.server.requests` timer next to the custom metric
+- JVM and container metrics: CPU, heap, GC, threads, working set
+
+The dashboard JSON (`deploy/03-grafana/instance/dashboards/latency-api-dashboard.json`) uses a
+`datasource` variable. You can import it into any Grafana that has a Prometheus/Thanos
+datasource able to see `hpa-demo`.
+
+### Step 4: load test the HPA
+
+The bench lives in `loadtest/` and runs in its own namespace, so it can be deployed and torn
+down separately. It uses k6 with an **open model** (`ramping-arrival-rate`): the request rate
+stays fixed however slow the app gets, which is how real traffic behaves. It also opens a
+fresh connection per iteration so traffic re-balances onto new pods.
+
+Load profile: baseline → 33% → 66% → 100% of `PEAK_RPS` (3 min each) → hold 5 min →
+drop to baseline → 5 min cooldown to watch scale-in. That's about 22 minutes.
+
+```bash
+# Terminal 1: watch the HPA
+./loadtest/watch-hpa.sh
+
+# Terminal 2a: run in-cluster (recommended; hits the Service directly)
+./loadtest/run-in-cluster.sh
+PEAK_RPS=900 HOLD_DURATION=8m ./loadtest/run-in-cluster.sh
+
+# Terminal 2b: or from your laptop through the Route
+./loadtest/run-local.sh
+PEAK_RPS=300 ./loadtest/run-local.sh
+```
+
+| `PEAK_RPS` | expected steady replicas (200 ms target) |
+|---|---|
+| 300 | ~2 |
+| 600 (default) | ~4 |
+| 900 | ~5–6 |
+| 1500 | ~9–10 (max 10) |
+
+### What you should see
+
+1. At baseline: 1 pod, latency ~30–70 ms.
+2. As load steps up: average latency climbs past 200 ms, the HPA's desired replica count jumps, and new pods come up after ~20–30 s of JVM startup.
+3. Req/s per pod spreads across the new pods and latency drops back under the target.
+4. After the drop: the 120 s scale-down stabilization window passes, then the HPA scales in by up to 50% every 30 s.
+
+Expect about 1–1.5 minutes between a load change and the scaling reaction. That comes from a
+15 s scrape interval, a `rate()[1m]` window, 15 s KEDA polling or HPA sync, and pod startup.
+It's worth calling out during the demo.
+
+---
+
+## Tuning knobs
+
+| Where | Knob | Effect |
+|---|---|---|
+| ScaledObject `threshold` / HPA `averageValue` | `200` | target average latency (ms) |
+| ScaledObject / HPA `min`, `max` | 1 / 10 | replica bounds |
+| `behavior.scaleDown.stabilizationWindowSeconds` | 120 | how long to hold before scaling in (default is 300) |
+| Deployment env `DEMO_SIMULATION_LATENCY_PER_RPS_MS` | 1.0 | per-pod capacity (raise it so fewer req/s are needed per pod) |
+| Deployment env `DEMO_SIMULATION_BASE_LATENCY_MS` | 20 | latency floor (keep it well below the target or the HPA never scales in) |
+| PromQL window `[1m]` | 1m | responsiveness vs noise |
+
+## Troubleshooting
+
+Run `./scripts/verify-metrics.sh` first. It checks each hop in order.
+
+- **No `app_api_*` series in Thanos.** Check that user-workload monitoring is enabled (Step 0), that `oc -n hpa-demo get servicemonitor` shows the monitor, and look at Console → Observe → Targets.
+- **ScaledObject not READY, or KEDA logs show x509 errors.** In `triggerauthentication.yaml`, change the `ca` key from `ca.crt` to `service-ca.crt`.
+- **KEDA logs show 401/403.** Check that the `thanos-metrics-reader` RoleBinding exists in `hpa-demo` and that the query includes `namespace` (required on port 9092).
+- **`custom.metrics.k8s.io` APIService not Available.** Check `oc -n custom-metrics-adapter logs deploy/prometheus-adapter` and that the `prometheus-adapter-tls` secret exists.
+- **HPA shows `<unknown>`.** There's no traffic yet, or it's still the first minute after startup. Send traffic and wait about 1 minute.
+- **Latency stays high after scaling.** Check the CPU-per-pod panel to see whether pods are CPU-throttled, or nodes are full and pods are `Pending`.
+- **Load doesn't spread to new pods.** Keep-alive connections stay pinned to the old pods; leave `REUSE_CONNECTIONS` unset.
+
+## Cleanup
+
+```bash
+oc delete -k loadtest
+oc delete -k deploy/03-grafana/instance && oc delete -k deploy/03-grafana/operator
+oc delete -k deploy/02a-autoscaling-keda/scaledobject           # if used
+oc delete -k deploy/02b-autoscaling-prometheus-adapter/adapter  # if used (also removes APIServices)
+oc delete -k deploy/01-app
+# Optionally: KedaController, then the operator subscription and CSV in openshift-keda
+```

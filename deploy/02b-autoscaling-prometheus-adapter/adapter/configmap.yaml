@@ -1,0 +1,35 @@
+# Exposes a per-pod custom metric `app_api_response_time_avg_ms` through
+# custom.metrics.k8s.io, computed from the app's Micrometer timer.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: adapter-config
+  namespace: custom-metrics-adapter
+data:
+  config.yaml: |
+    rules:
+      # Average response time per pod, in milliseconds (1m window)
+      - seriesQuery: 'app_api_response_time_seconds_count{namespace!="",pod!=""}'
+        resources:
+          overrides:
+            namespace: {resource: "namespace"}
+            pod: {resource: "pod"}
+        name:
+          matches: "^app_api_response_time_seconds_count$"
+          as: "app_api_response_time_avg_ms"
+        metricsQuery: |
+          1000 * sum(rate(app_api_response_time_seconds_sum{<<.LabelMatchers>>}[1m])) by (<<.GroupBy>>)
+          /
+          clamp_min(sum(rate(app_api_response_time_seconds_count{<<.LabelMatchers>>}[1m])) by (<<.GroupBy>>), 0.001)
+
+      # Bonus: requests/sec per pod (handy for comparison or a second HPA metric)
+      - seriesQuery: 'app_api_response_time_seconds_count{namespace!="",pod!=""}'
+        resources:
+          overrides:
+            namespace: {resource: "namespace"}
+            pod: {resource: "pod"}
+        name:
+          matches: "^app_api_response_time_seconds_count$"
+          as: "app_api_requests_per_second"
+        metricsQuery: |
+          sum(rate(app_api_response_time_seconds_count{<<.LabelMatchers>>}[1m])) by (<<.GroupBy>>)

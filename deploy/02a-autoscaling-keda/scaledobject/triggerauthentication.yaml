@@ -1,0 +1,14 @@
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: keda-trigger-auth-prometheus
+spec:
+  secretTargetRef:
+    - parameter: bearerToken
+      name: thanos-token
+      key: token
+    - parameter: ca
+      name: thanos-token
+      # If KEDA logs x509 errors talking to thanos-querier, switch this key to
+      # `service-ca.crt` (the service-serving CA that signs thanos-querier's cert).
+      key: ca.crt

@@ -1,0 +1,9 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: latency-api
+  labels:
+    app: latency-api
+spec:
+  lookupPolicy:
+    local: true

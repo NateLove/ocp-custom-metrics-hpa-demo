@@ -1,0 +1,54 @@
+server:
+  port: 8080
+  shutdown: graceful
+
+spring:
+  application:
+    name: latency-api
+  threads:
+    # Virtual threads: queued requests wait on the capacity semaphore instead of
+    # exhausting Tomcat's worker pool, so latency grows smoothly under load.
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      # Also give the built-in Spring MVC timer histogram buckets for comparison panels
+      slo:
+        http.server.requests: 50ms,100ms,200ms,300ms,500ms,1s,2s
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+# ---------------------------------------------------------------------------
+# Load simulation (per pod):
+#   serviceTime = base-latency-ms + latency-per-rps-ms * (req/s hitting this pod) +/- jitter
+# Defaults: 50 rps/pod ~ 70ms, 100 rps/pod ~ 120ms, 180 rps/pod ~ 200ms (HPA target).
+# max-concurrency adds real queueing at extreme load.
+# Override with env vars, e.g. DEMO_SIMULATION_LATENCY_PER_RPS_MS=2
+# ---------------------------------------------------------------------------
+demo:
+  simulation:
+    base-latency-ms: 20
+    latency-per-rps-ms: 1.0
+    jitter-ms: 5
+    rate-window-seconds: 5
+    max-concurrency: 64
+  metrics:
+    # Only requests whose path starts with this prefix are recorded in the custom metric
+    path-prefix: /api/
+    excluded-prefix: /api/admin/

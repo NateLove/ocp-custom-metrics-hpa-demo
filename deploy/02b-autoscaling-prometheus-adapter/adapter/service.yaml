@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus-adapter
+  namespace: custom-metrics-adapter
+  annotations:
+    # service-ca operator issues a serving cert into this secret
+    service.beta.openshift.io/serving-cert-secret-name: prometheus-adapter-tls
+spec:
+  selector:
+    app: prometheus-adapter
+  ports:
+    - name: https
+      port: 443
+      targetPort: https

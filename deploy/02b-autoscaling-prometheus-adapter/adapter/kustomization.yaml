@@ -1,0 +1,13 @@
+# Community prometheus-adapter serving custom.metrics.k8s.io from OpenShift's
+# Thanos Querier. NOT supported by Red Hat - use 02a (Custom Metrics Autoscaler)
+# for anything beyond a demo/lab. Shown here because it lets a *plain*
+# autoscaling/v2 HPA consume a `type: Pods` custom metric.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - apiservice.yaml
