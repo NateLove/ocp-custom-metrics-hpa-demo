@@ -4,6 +4,9 @@ metadata:
   name: thanos-querier
   namespace: hpa-demo-grafana
 spec:
+  # Grafana's DB is ephemeral (emptyDir): re-assert the datasource every minute
+  # so it comes back quickly after a Grafana pod restart.
+  resyncPeriod: 1m
   instanceSelector:
     matchLabels:
       dashboards: hpa-demo
