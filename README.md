@@ -17,6 +17,9 @@ flowchart LR
   thanos --> grafana[Grafana dashboard]
 ```
 
+For a detailed walkthrough of every component and how they interact, see
+**[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+
 ## What's in the repo
 
 ```
