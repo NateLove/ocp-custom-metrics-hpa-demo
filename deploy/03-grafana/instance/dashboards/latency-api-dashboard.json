@@ -47,10 +47,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(app_api_response_time_seconds_count, namespace)",
+          "query": "label_values(kube_deployment_status_replicas{deployment=\"latency-api\"}, namespace)",
           "refId": "ns"
         },
-        "definition": "label_values(app_api_response_time_seconds_count, namespace)",
+        "definition": "label_values(kube_deployment_status_replicas{deployment=\"latency-api\"}, namespace)",
         "current": {
           "selected": true,
           "text": "hpa-demo",
@@ -71,10 +71,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(app_api_response_time_seconds_count{namespace=\"$namespace\"}, pod)",
+          "query": "label_values(kube_pod_info{namespace=\"$namespace\", pod=~\"latency-api-.*\"}, pod)",
           "refId": "pod"
         },
-        "definition": "label_values(app_api_response_time_seconds_count{namespace=\"$namespace\"}, pod)",
+        "definition": "label_values(kube_pod_info{namespace=\"$namespace\", pod=~\"latency-api-.*\"}, pod)",
         "current": {
           "selected": true,
           "text": "All",
