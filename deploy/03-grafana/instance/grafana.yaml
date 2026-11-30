@@ -10,6 +10,10 @@ metadata:
   labels:
     dashboards: hpa-demo
 spec:
+  # Pinned: Grafana 13.x installs its core datasource plugins (prometheus, loki,
+  # ...) into /usr/share/grafana at startup, which fails on the operator's
+  # read-only root filesystem ("plugin not registered"). 12.x has them built in.
+  version: "12.2.0"
   config:
     log:
       mode: console
