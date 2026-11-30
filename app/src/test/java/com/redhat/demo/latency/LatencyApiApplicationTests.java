@@ -64,6 +64,15 @@ class LatencyApiApplicationTests {
     }
 
     @Test
+    void exposesOpenApiSpecAndSwaggerUi() throws Exception {
+        mvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(Matchers.containsString("/api/products/{id}")))
+                .andExpect(content().string(Matchers.not(Matchers.containsString("/actuator"))));
+        mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
+    }
+
+    @Test
     void exposesPrometheusEndpoint() throws Exception {
         mvc.perform(get("/api/products")).andExpect(status().isOk());
         mvc.perform(get("/actuator/prometheus"))

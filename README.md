@@ -40,7 +40,13 @@ scripts/verify-metrics.sh              checks every hop of the metric pipeline
 | `POST /api/products` | create (`{"name","category","price","stock"}`) |
 | `PUT /api/products/{id}` / `DELETE /api/products/{id}` | update / delete |
 | `GET, PUT /api/admin/simulation` | view or change the latency simulation on the pod that receives the call |
+| `/swagger-ui.html` | Swagger UI (springdoc), "Try it out" works through the Route |
+| `/v3/api-docs` | OpenAPI 3 spec (JSON; `/v3/api-docs.yaml` for YAML) |
 | `/actuator/prometheus`, `/actuator/health/{liveness,readiness}` | metrics and probes |
+
+Swagger UI is at `https://<route>/swagger-ui.html`. Calls you make from it to `/api/products`
+go through the metrics filter like any other request, so they appear in the custom metric.
+The UI's own static files and `/v3/api-docs` don't.
 
 ### The custom metric
 
@@ -89,6 +95,7 @@ cd app
 mvn spring-boot:run
 curl localhost:8080/api/products/1
 curl -s localhost:8080/actuator/prometheus | grep app_api_response_time
+open http://localhost:8080/swagger-ui.html
 # or with the container
 podman build -t latency-api:local . && podman run --rm -p 8080:8080 latency-api:local
 ```

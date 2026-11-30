@@ -1,6 +1,20 @@
 server:
   port: 8080
   shutdown: graceful
+  # Honour X-Forwarded-Proto/Host from the OpenShift router so Swagger UI's
+  # "Try it out" calls go to https://<route> rather than http://<pod-ip>:8080
+  forward-headers-strategy: framework
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+    try-it-out-enabled: true
+  # Document only the REST API, not actuator endpoints
+  paths-to-match: /api/**
 
 spring:
   application:
