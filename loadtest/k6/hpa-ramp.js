@@ -32,10 +32,13 @@ const BASELINE = Math.max(10, Math.round(PEAK / 12));
 export const options = {
   discardResponseBodies: true,
   insecureSkipTLSVerify: true,
-  // Open a fresh connection per iteration so traffic re-balances onto NEW pods as
-  // the HPA scales out (kept-alive connections would stay pinned to the old pods).
-  // Set REUSE_CONNECTIONS=true to see what pinning looks like.
-  noVUConnectionReuse: (__ENV.REUSE_CONNECTIONS || 'false') !== 'true',
+  // Keep-alive connections are reused (default). The app closes each connection
+  // after server.tomcat.max-keep-alive-requests (application.yaml), so connections churn
+  // and traffic re-balances onto NEW pods as the HPA scales out - without k6
+  // burning a local port per request. (A new connection per request exhausts
+  // ephemeral ports above ~450 req/s: "connect: cannot assign requested address".)
+  // NEW_CONNECTION_PER_ITERATION=true forces the old behaviour for low-rate tests.
+  noVUConnectionReuse: (__ENV.NEW_CONNECTION_PER_ITERATION || 'false') === 'true',
   scenarios: {
     hpa_ramp: {
       executor: 'ramping-arrival-rate',

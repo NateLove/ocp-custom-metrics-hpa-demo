@@ -4,6 +4,12 @@ server:
   # Honour X-Forwarded-Proto/Host from the OpenShift router so Swagger UI's
   # "Try it out" calls go to https://<route> rather than http://<pod-ip>:8080
   forward-headers-strategy: framework
+  tomcat:
+    # Close each keep-alive connection after N requests. Load generators and
+    # clients reconnect, which re-balances traffic onto pods the HPA just added
+    # (the Service/kube-proxy balances per connection, not per request).
+    # Server-initiated close also keeps TIME_WAIT sockets off the client side.
+    max-keep-alive-requests: 50
 
 springdoc:
   api-docs:

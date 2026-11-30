@@ -242,8 +242,10 @@ datasource able to see `hpa-demo`.
 
 The bench lives in `loadtest/` and runs in its own namespace, so it can be deployed and torn
 down separately. It uses k6 with an **open model** (`ramping-arrival-rate`): the request rate
-stays fixed however slow the app gets, which is how real traffic behaves. It also opens a
-fresh connection per iteration so traffic re-balances onto new pods.
+stays fixed however slow the app gets, which is how real traffic behaves. k6 reuses
+keep-alive connections, and the app closes each connection after 50 requests
+(`server.tomcat.max-keep-alive-requests`). That keeps connections turning over so traffic
+re-balances onto new pods, without exhausting the load generator's local ports.
 
 Load profile: baseline → 33% → 66% → 100% of `PEAK_RPS` (3 min each) → hold 5 min →
 drop to baseline → 5 min cooldown to watch scale-in. That's about 22 minutes.
@@ -302,7 +304,8 @@ Run `./scripts/verify-metrics.sh` first. It checks each hop in order.
 - **`custom.metrics.k8s.io` APIService not Available.** Check `oc -n custom-metrics-adapter logs deploy/prometheus-adapter` and that the `prometheus-adapter-tls` secret exists.
 - **HPA shows `<unknown>`.** There's no traffic yet, or it's still the first minute after startup. Send traffic and wait about 1 minute.
 - **Latency stays high after scaling.** Check the CPU-per-pod panel to see whether pods are CPU-throttled, or nodes are full and pods are `Pending`.
-- **Load doesn't spread to new pods.** Keep-alive connections stay pinned to the old pods; leave `REUSE_CONNECTIONS` unset.
+- **Load doesn't spread to new pods.** The Service balances per connection, not per request. Lower `server.tomcat.max-keep-alive-requests` in the app so connections turn over faster.
+- **k6 logs `connect: cannot assign requested address`.** The load generator ran out of local ports because it opened too many new connections; leave `NEW_CONNECTION_PER_ITERATION` unset. If the VU count sits at its maximum, raise `MAX_VUS`.
 
 ## Cleanup
 

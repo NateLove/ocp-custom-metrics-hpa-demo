@@ -20,7 +20,7 @@ fi
 echo "Target: $BASE_URL  script: $SCRIPT  peak: ${PEAK_RPS:-600} req/s"
 
 K6_ENV=(-e "BASE_URL=$BASE_URL")
-for v in PEAK_RPS STEP_DURATION HOLD_DURATION COOLDOWN MAX_VUS REUSE_CONNECTIONS; do
+for v in PEAK_RPS STEP_DURATION HOLD_DURATION COOLDOWN MAX_VUS NEW_CONNECTION_PER_ITERATION; do
   [[ -n "${!v:-}" ]] && K6_ENV+=(-e "$v=${!v}")
 done
 
