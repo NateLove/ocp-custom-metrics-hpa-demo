@@ -217,11 +217,14 @@ oc -n hpa-demo-grafana get csv -w                    # wait for grafana-operator
 oc apply -k deploy/03-grafana/instance
 oc -n hpa-demo-grafana get grafana,grafanadatasource,grafanadashboard
 
-# URL + login
+# URL
 oc -n hpa-demo-grafana get route -o jsonpath='{.items[0].spec.host}{"\n"}'
-oc -n hpa-demo-grafana get secret grafana-admin-credentials \
-  -o go-template='{{index .data "GF_SECURITY_ADMIN_USER" | base64decode}} / {{index .data "GF_SECURITY_ADMIN_PASSWORD" | base64decode}}{{"\n"}}'
 ```
+
+The login is **admin / r3dh4t!**, set in `deploy/03-grafana/instance/admin-credentials.yaml`.
+This repo is public, so change it for anything other than a lab cluster. Grafana only reads the
+admin password when it first creates its database. The operator's default instance has no
+persistent storage, so a new pod picks up a changed password.
 
 Open the dashboard **Latency API - Custom Metric HPA**. It has:
 
