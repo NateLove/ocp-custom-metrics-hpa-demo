@@ -104,6 +104,17 @@ traffic() { for _ in $(seq "$1"); do curl -sk -o /dev/null "https://$ROUTE/api/p
 
 **1 · The app**
 
+> **Say:** This is deliberately a plain Spring Boot REST API, an in-memory product catalogue,
+> nothing OpenShift-specific in the code. To demo autoscaling without a real database, each pod
+> simulates load: its response time is 20 ms plus 1 ms for every request per second it's
+> handling. More traffic per pod means slower responses; more pods means faster ones again.
+>
+> **Expect:** a product as JSON, and simulation settings showing `baseLatencyMs: 20`,
+> `latencyPerRpsMs: 1.0` and a `currentRequestRate` near zero.
+>
+> **If asked "why simulate?":** a real bottleneck (CPU, a database) behaves less predictably on
+> stage. The model keeps the demo repeatable, and it's tunable at runtime (step 10).
+
 ```bash
 curl -sk https://$ROUTE/api/products/1 | python3 -m json.tool
 curl -sk https://$ROUTE/api/admin/simulation | python3 -m json.tool
@@ -114,6 +125,23 @@ and `GET /api/admin/simulation`.
 
 **2 · Two dependencies**
 
+> **Say:** Spring Boot's metrics come from Micrometer, a vendor-neutral metrics API, a bit like
+> SLF4J for metrics. Code records to a `MeterRegistry`; a registry implementation decides the
+> export format. Two dependencies are all it takes:
+> - `spring-boot-starter-actuator` brings Micrometer, creates the `MeterRegistry` bean, registers
+>   built-in meters (JVM memory and GC, CPU, Tomcat, and a timer around every MVC request), and
+>   adds the `/actuator` endpoints, including the health probes Kubernetes uses.
+> - `micrometer-registry-prometheus` makes that registry Prometheus-backed and adds
+>   `/actuator/prometheus`, the page OpenShift scrapes.
+>
+> The point is what's missing: no exporter, no sidecar, no code to publish anything.
+>
+> **If asked "what if we use Datadog / OTLP instead?":** swap the registry dependency. The code
+> that records metrics doesn't change.
+>
+> **If asked "what if you remove the actuator?":** the app won't start, because the filter needs a
+> `MeterRegistry` and nothing provides one. The probe URLs would 404 too.
+
 ```bash
 grep -n -B1 -A1 -E '<artifactId>(spring-boot-starter-actuator|micrometer-registry-prometheus)</artifactId>' app/pom.xml
 ```
@@ -122,6 +150,19 @@ Or in the IDE: `app/pom.xml`, the `<dependencies>` section.
 
 **3 · Configuration**
 
+> **Say:** Everything metrics-related sits under `management`:
+> - **Exposure.** Only `health` is served over HTTP by default. We list `prometheus` (for
+>   OpenShift) and `metrics` (for humans) explicitly. Opt-in exposure is a deliberate security
+>   default.
+> - **Probes.** `/actuator/health/liveness` and `/readiness` for the Deployment's probes.
+> - **A common tag.** Every series gets `application="latency-api"`, which is handy when several
+>   apps share a Prometheus.
+> - **SLO buckets for the built-in timer**, so we can compare Spring's own request timer with ours.
+>
+> **If asked about security:** in this demo actuator shares the app's port, so it's reachable
+> through the Route. In production, set `management.server.port` to a separate port that only
+> the ServiceMonitor uses.
+
 ```bash
 awk '/^management:/{p=1} p&&/^# ---/{exit} p' app/src/main/resources/application.yaml
 ```
@@ -129,6 +170,24 @@ awk '/^management:/{p=1} p&&/^# ---/{exit} p' app/src/main/resources/application
 Or in the IDE: `app/src/main/resources/application.yaml`, the `management:` block.
 
 **4 · Recording the Timer**
+
+> **Say:** The custom metric is one servlet filter. Walk through it top to bottom:
+> - **`shouldNotFilter`:** only `/api/**` is timed, and `/api/admin` is excluded. Health probes,
+>   scrapes and Swagger never move the number we autoscale on.
+> - **`doFilterInternal`:** the clock starts before the rest of the request and stops in a
+>   `finally` block, so a request that throws is still timed. That's the latency a client sees,
+>   minus the network.
+> - **`record`:** by now Spring MVC has matched a controller, so the request carries the route
+>   template. Tagging with `/api/products/{id}` rather than `/api/products/17` gives one series per
+>   route, not one per ID. Unbounded label values are the classic way to overload Prometheus.
+> - **`Timer.builder(...).register(registry)`** runs on every request but is cheap: Micrometer
+>   looks the meter up by name and tags, so the first call creates the timer and later calls reuse
+>   it. `record()` just updates a few counters.
+> - **`SLO_BUCKETS`:** explicit histogram boundaries packed around the 200 ms target, accurate
+>   percentiles where they matter, with far fewer series than an automatic histogram.
+>
+> **If asked "why not just use `http.server.requests`?":** you could. The custom timer gives
+> control over the name, which paths count, the tags and the buckets. Step 6 shows both side by side.
 
 This one works best in the IDE: open
 `app/src/main/java/com/redhat/demo/latency/metrics/ResponseTimeMetricsFilter.java` and walk through
@@ -144,6 +203,11 @@ grep -n -A6  'SLO_BUCKETS = {'                  $F
 
 **5 · Gauges**
 
+> **Say:** A Timer accumulates; a gauge reports a value right now. Micrometer stores nothing for
+> a gauge: it keeps a reference to an object or function and reads it at scrape time. In-flight
+> requests come from an `AtomicInteger` the filter updates; the simulation gauges call functions
+> on the simulator. That's why a gauge can't tell you what happened between scrapes.
+
 ```bash
 grep -rn -E 'registry\.gauge\(|Gauge\.builder\(' app/src/main/java
 ```
@@ -151,6 +215,22 @@ grep -rn -E 'registry\.gauge\(|Gauge\.builder\(' app/src/main/java
 Or in the IDE: the constructors of `ResponseTimeMetricsFilter` and `simulation/CapacitySimulator`.
 
 **6 · What Spring Boot publishes**
+
+> **Say:** Now the running app. The same Timer appears in two formats:
+> - **`/actuator/metrics`** is JSON for humans: COUNT, TOTAL_TIME (seconds) and MAX, plus the tag
+>   values seen so far.
+> - **`/actuator/prometheus`** is the text format Prometheus scrapes. Micrometer turns
+>   `app.api.response.time` into `app_api_response_time_seconds_*`: underscores, plus the base unit.
+>
+> In the Prometheus text, point to three things: `_count` and `_sum` only ever grow; the `le`
+> buckets are cumulative, so `+Inf` equals `_count`; and the `uri` label is the template.
+> Average latency later becomes `rate(sum) / rate(count)`.
+>
+> **Also say:** each request through the Route hits one pod, so these are one pod's totals. Nothing
+> in the app adds up across pods; that happens in PromQL, which is the second half of the demo.
+>
+> **Expect:** `http_server_requests_seconds_count` for the same route tracks
+> `app_api_response_time_seconds_count` closely.
 
 ```bash
 traffic 30
@@ -176,6 +256,18 @@ that this is all Prometheus needs.
 
 **7 · What's deployed**
 
+> **Say:** Here's the handoff from Spring Boot to the platform. The app namespace holds a
+> Deployment, a Service, a Route, a ServiceMonitor and a ScaledObject, and nothing else: no
+> Prometheus, no autoscaler code. The ServiceMonitor is the whole contract with monitoring: scrape
+> port `http`, path `/actuator/prometheus`, every 15 seconds.
+>
+> **Expect:** in **Observe → Targets**, one target per pod, all **Up**. Prometheus scrapes each
+> pod directly, not through the Service, so every pod is counted.
+>
+> **If asked "who runs Prometheus?":** OpenShift's user-workload monitoring, managed by the
+> Cluster Monitoring Operator. The platform team switches it on once; app teams only ship
+> ServiceMonitors.
+
 ```bash
 oc -n $NS get deploy,svc,route,servicemonitor
 oc -n $NS get servicemonitor latency-api -o yaml | sed -n '/^spec:/,$p'
@@ -187,6 +279,18 @@ Or in the console: **Observe → Targets**, filtered to `hpa-demo`. The `latency
 
 **8 · Collected by OpenShift monitoring**
 
+> **Say:** Prometheus adds `pod`, `namespace` and `service` labels to everything it scrapes.
+> Thanos Querier gives one query API over both the platform and user-workload Prometheus. This
+> query is exactly what the autoscaler runs: rate of sum over rate of count, summed across all pods,
+> times 1000 for milliseconds. Summing before dividing weights busy pods more than idle ones,
+> which matches what clients experience.
+>
+> **Expect:** a value near the base latency (roughly 20–70 ms) at light traffic. "No data" means
+> no `/api` requests in the last minute or two: run `traffic 30` again.
+>
+> **If asked about the `clamp_min`:** it avoids dividing by zero when there's no traffic, so the
+> result is 0 rather than NaN.
+
 In the console: **Observe → Metrics**, paste the value of `$AVG_Q` (`echo "$AVG_Q"`), and click
 **Run queries**. Then try `app_api_response_time_seconds_count{namespace="hpa-demo"}` to show the
 raw series with their `pod` labels. In the terminal:
@@ -196,6 +300,21 @@ traffic 30; echo "avg latency: $(q "$AVG_Q") ms"
 ```
 
 **9 · The autoscaler**
+
+> **Say:** We use the Custom Metrics Autoscaler, Red Hat's supported build of KEDA. The
+> ScaledObject holds the PromQL query and a 200 ms threshold. KEDA generates a normal Kubernetes
+> HPA from it and serves the value through the external metrics API. Notice `metricType: Value`:
+> latency is an average, so the HPA uses it as-is. The default, `AverageValue`, would divide it by
+> the number of pods, and latency would appear to fall just by adding pods.
+>
+> The HPA's rule is `desired = ceil(current × metric ÷ target)`, with a 10% dead band so it
+> doesn't flap around 200. Scale-up acts immediately; scale-down waits two minutes.
+>
+> **If asked "can I edit the HPA?":** no. KEDA owns `keda-hpa-latency-api` and overwrites it;
+> change the ScaledObject.
+>
+> **If asked about security:** KEDA queries Thanos on port 9092, which only returns data for one
+> namespace, with a token that's only allowed to read `hpa-demo`.
 
 In the console:
 - **Operators → Installed Operators → Custom Metrics Autoscaler → ScaledObject → latency-api**:
@@ -211,6 +330,14 @@ oc -n $NS describe hpa keda-hpa-latency-api | sed -n '/^Metrics:/,/^Events:/p'
 ```
 
 **10 · Optional: slow pod without load** (only with exactly 1 pod running)
+
+> **Say:** We can trigger a scale-out without any load test. This sets the one running pod's base
+> latency to 300 ms through its admin endpoint. The HPA sees about 320 ms and asks for
+> `ceil(1 × 320 ÷ 200) = 2` pods. The new pod starts at the default 20 ms, so the average drops as
+> traffic spreads, which is the feedback loop in miniature.
+>
+> **Expect:** two replicas within about 1–2 minutes. Remember to reset, or the slow pod stays slow
+> until it's replaced.
 
 ```bash
 oc -n $NS port-forward deploy/latency-api 18080:8080 &
@@ -228,6 +355,27 @@ kill %2 %1                      # stop the traffic loop and the port-forward
 
 **11 · Load test: scale out**
 
+> **Say:** k6 runs as a Job in its own namespace. It keeps a fixed request rate however slow the
+> app gets, like real users who don't wait for each other. A test that waits for each response
+> would slow down with the app and hide the latency. It ramps to 600 requests per second in three
+> steps, holds, then drops.
+>
+> Narrate the three numbers as they move: latency climbs past 200 ms, desired replicas jumps, then
+> latency comes back down as new pods take traffic. Then explain the lag: a 15 s scrape, a 1-minute
+> `rate()` window, a 15 s HPA sync, and 20–40 s for a JVM to become ready, so 1–2 minutes from a
+> load step to recovery.
+>
+> **Expect:** at 600 req/s it settles at about **4 pods** and roughly 170 ms. That's inside the
+> 10% band: `ceil(4 × 170 ÷ 200) = 4`, so it holds.
+>
+> **If asked "why does new load reach the new pods?":** the Service balances connections, not
+> requests, so the app closes each connection after 50 requests and clients reconnect onto the
+> new pods.
+>
+> **If asked "why does latency fall rather than flap?":** the simulation makes latency roughly
+> proportional to per-pod load, which is what the HPA's formula assumes. Real services saturate,
+> which is why latency is usually a secondary scaling signal (slide 12).
+
 Use two terminals, with the dashboard open beside them.
 
 ```bash
@@ -244,6 +392,11 @@ To check the latency number while it runs, in a third terminal (after the setup 
 
 **12 · Scale in**
 
+> **Say:** When load drops, nothing happens for about two minutes. The HPA keeps the highest
+> recommendation from the last 120 seconds, so a brief dip doesn't remove pods. Then it removes at
+> most half the pods every 30 seconds. Fast up, slow down is deliberate: removing capacity too
+> early is worse than holding it a little longer.
+
 Keep the HPA watch running after k6's last stage. To list the scaling decisions afterwards:
 
 ```bash
@@ -252,11 +405,30 @@ oc -n $NS get events --field-selector reason=SuccessfulRescale --sort-by=.lastTi
 
 **13 · Dashboards**
 
+> **Say:** Walk the panels in this order:
+> - the HPA input line crossing the dashed 200 ms target, then returning;
+> - desired replicas stepping up and back down;
+> - request rate per pod fanning out as pods arrive;
+> - container CPU staying modest, which shows the latency comes from the model, not CPU throttling.
+>
+> If you show Perses, point out that it's inside the OpenShift console with the viewer's own
+> permissions, with no separate login.
+
 - **Grafana:** `oc -n hpa-demo-grafana get route -o jsonpath='{.items[0].spec.host}'`, then the
   *Latency API - Custom Metric HPA* dashboard.
 - **Perses:** console, **Observe → Dashboards (Perses)**, project `hpa-demo`.
 
 **14 · Wrap-up**
+
+> **Say:** Recap both halves. Spring Boot: two dependencies, a few lines of config, one filter
+> recording a Micrometer Timer, published on `/actuator/prometheus`. OpenShift: a ServiceMonitor,
+> user-workload monitoring and Thanos, and the Custom Metrics Autoscaler driving a standard HPA.
+> There's no custom code anywhere in the autoscaling path.
+>
+> **Expect:** `http_req_failed` near 0% in k6's summary, even while latency spiked.
+>
+> **Close with the production caveat:** scale on request rate or concurrency first; latency only
+> helps when the slowness is inside the scaled pods (slide 19).
 
 k6 prints its summary in terminal A when the run ends: look at `http_req_failed` and
 `http_req_duration`. Then clean up:
