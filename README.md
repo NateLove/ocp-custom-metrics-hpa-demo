@@ -27,7 +27,7 @@ For presenting, there’s a 20-slide deck with speaker notes:
 (uses the Red Hat Display, Text and Mono fonts).
 
 To run a live demo against a deployed cluster, use **[docs/DEMO.md](docs/DEMO.md)** (run-of-show)
-with `./scripts/demo.sh` (interactive walkthrough: what to say, then the command, step by step).
+with `./scripts/demo.sh`: an interactive walkthrough in two parts, first the Spring Boot code and config that create and publish the metric, then the OpenShift side that collects it and scales on it.
 
 ## What's in the repo
 
@@ -42,7 +42,7 @@ deploy/
   03-perses/                           Alternative: same dashboard as Perses in the OpenShift console (COO)
 loadtest/                              k6 scripts, in-cluster Job, run/watch helpers
 scripts/verify-metrics.sh              checks every hop of the metric pipeline
-scripts/demo.sh                        interactive live-demo walkthrough (see docs/DEMO.md)
+scripts/demo.sh                        interactive live demo: Spring Boot side, then OpenShift (docs/DEMO.md)
 ```
 
 ## The app
