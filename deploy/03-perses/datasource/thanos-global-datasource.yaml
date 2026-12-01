@@ -1,0 +1,30 @@
+# OPTIONAL. The dashboard needs a default Prometheus datasource that can reach
+# Thanos Querier. Check first whether one already exists:
+#
+#   oc get persesglobaldatasource
+#
+# Apply this only if that list has no Prometheus datasource marked default.
+# This is the example from Red Hat's "Red Hat build of Perses" article.
+apiVersion: perses.dev/v1alpha2
+kind: PersesGlobalDatasource
+metadata:
+  name: thanos-querier-global-datasource
+spec:
+  config:
+    display:
+      name: "Thanos Querier Global Datasource"
+    default: true
+    plugin:
+      kind: "PrometheusDatasource"
+      spec:
+        proxy:
+          kind: HTTPProxy
+          spec:
+            url: https://thanos-querier.openshift-monitoring.svc.cluster.local:9091
+            secret: thanos-querier-global-datasource-secret
+  client:
+    tls:
+      enable: true
+      caCert:
+        type: file
+        certPath: /ca/service-ca.crt

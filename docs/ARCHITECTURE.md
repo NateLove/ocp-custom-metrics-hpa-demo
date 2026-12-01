@@ -584,6 +584,33 @@ work before any app traffic), and `target_ms`, which draws the HPA target line.
 
 ---
 
+### 9.2 Alternative: Perses in the OpenShift console
+
+`deploy/03-perses` shows the same dashboard without Grafana, using Red Hat's Cluster
+Observability Operator (COO):
+
+| Piece | Scope | Owner | Role |
+|---|---|---|---|
+| COO (`cluster-observability-operator`) | cluster | platform team | Manages UI plugins and the Perses instance |
+| `UIPlugin monitoring` with `perses.enabled` | cluster | platform team | Adds **Observe → Dashboards (Perses)** to the console |
+| `PersesGlobalDatasource` (Thanos Querier :9091) | cluster | platform team | Default Prometheus datasource for every project |
+| `PersesDashboard latency-api` | `hpa-demo` | app team | The dashboard; each namespace is a Perses project |
+
+How it differs from the Grafana option:
+
+- **No second login or shared token.** Users stay in the console, and the dashboard list is
+  filtered by OpenShift RBAC. COO installs `persesdashboard-{viewer,editor}-role` and
+  `persesdatasource-{viewer,editor}-role`, which a RoleBinding scopes to a namespace.
+- **The app team only ships a resource.** No instance, Secret, storage or version pin to manage,
+  which removes all three Grafana problems in section 9.
+- **Dashboards as code.** `PersesDashboard` (`perses.dev/v1alpha2`) nests the Perses dashboard
+  spec under `spec.config`: `display`, `duration`, `variables`, `panels` (a map of id → panel)
+  and `layouts` (grids whose items `$ref` panels). Panels that name no datasource use the default
+  Prometheus datasource.
+- **Trade-offs:** fewer panel types and plugins than Grafana, and Grafana alerts don't migrate;
+  alerts belong in OpenShift Alerting as `PrometheusRule`s. Check the support status for your COO
+  version, because it shipped first as a Technology Preview.
+
 ## 10. The load-test bench
 
 `loadtest/` is independent of the app: a k6 script, a Kustomization that runs it as a Job in

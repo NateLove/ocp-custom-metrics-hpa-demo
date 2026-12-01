@@ -30,6 +30,7 @@ deploy/
   02a-autoscaling-keda/                Option A (Red Hat supported): Custom Metrics Autoscaler + ScaledObject
   02b-autoscaling-prometheus-adapter/  Option B (community): prometheus-adapter + plain autoscaling/v2 HPA
   03-grafana/                          Grafana Operator, Grafana instance, Thanos datasource, dashboard
+  03-perses/                           Alternative: same dashboard as Perses in the OpenShift console (COO)
 loadtest/                              k6 scripts, in-cluster Job, run/watch helpers
 scripts/verify-metrics.sh              checks every hop of the metric pipeline
 ```
@@ -240,6 +241,47 @@ Open the dashboard **Latency API - Custom Metric HPA**. It has:
 The dashboard JSON (`deploy/03-grafana/instance/dashboards/latency-api-dashboard.json`) uses a
 `datasource` variable. You can import it into any Grafana that has a Prometheus/Thanos
 datasource able to see `hpa-demo`.
+
+### Step 3 (alternative): Perses dashboards in the OpenShift console
+
+This puts the same dashboard inside the OpenShift console, under **Observe → Dashboards (Perses)**.
+It uses Red Hat's Cluster Observability Operator (COO), with no separate Grafana, login or
+cluster-wide token. The app team ships only a `PersesDashboard` in its own namespace; access follows
+OpenShift RBAC. It needs COO 1.5+ on OCP 4.15+. Red Hat first released Perses dashboards as a
+Technology Preview, so check the support status for your COO version. You can run it alongside
+the Grafana option.
+
+```bash
+# 1. Operator (platform team, once per cluster)
+oc apply -k deploy/03-perses/operator
+oc -n openshift-cluster-observability-operator get csv -w   # wait for Succeeded
+
+# 2. Enable Perses in the console (cluster-scoped; if a `monitoring` UIPlugin
+#    already exists, add the perses block to it instead)
+oc apply -f deploy/03-perses/uiplugin/uiplugin.yaml
+oc get uiplugin monitoring -o jsonpath='{.status.conditions[*].type}{"\n"}'   # Reconciled Available
+
+# 3. A default Prometheus datasource for Thanos Querier. Check before creating one:
+oc get persesglobaldatasource
+#    only if none is listed as the default Prometheus datasource:
+oc apply -f deploy/03-perses/datasource/thanos-global-datasource.yaml
+
+# 4. The dashboard (app team)
+oc apply -k deploy/03-perses/dashboard
+oc -n hpa-demo get persesdashboard latency-api
+```
+
+Then open **Observe → Dashboards (Perses)**, pick project `hpa-demo`, and open
+**Latency API - Custom Metric HPA**. It has the same panels as the Grafana dashboard (18 of the 24).
+
+- **Access:** `deploy/03-perses/rbac-example.yaml` shows how to let a team group view and edit
+  dashboards in `hpa-demo` only, using the ClusterRoles COO installs.
+- **Editing:** you can edit the dashboard in the console, but the next `oc apply` overwrites it,
+  because the `PersesDashboard` in Git is the source of truth. To start from the Grafana JSON
+  instead, use the console's **Import** (it converts Grafana JSON), or
+  `percli migrate -f latency-api-dashboard.json --online -o yaml`.
+- **Generated file:** `persesdashboard.yaml` was generated from the same queries as the Grafana
+  dashboard. If a panel errors, the console's panel editor shows which query or setting it rejected.
 
 ### Viewing the custom metric in the OpenShift console
 

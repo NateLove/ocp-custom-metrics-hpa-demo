@@ -1,0 +1,650 @@
+# Perses version of the Grafana dashboard (deploy/03-grafana/.../latency-api-dashboard.json).
+# Generated - the PersesDashboard lives in the app's own namespace, which is its Perses project.
+# Panels name no datasource, so Perses uses the default Prometheus datasource
+# (the Thanos Querier global datasource; see ../datasource/).
+apiVersion: perses.dev/v1alpha2
+kind: PersesDashboard
+metadata:
+  name: latency-api
+  namespace: hpa-demo
+  labels:
+    app: latency-api
+spec:
+  config:
+    display:
+      name: Latency API - Custom Metric HPA
+    duration: 30m
+    refreshInterval: 15s
+    variables:
+    - kind: ListVariable
+      spec:
+        name: namespace
+        display:
+          name: Namespace
+          hidden: false
+        allowAllValue: false
+        allowMultiple: false
+        defaultValue: hpa-demo
+        plugin:
+          kind: PrometheusLabelValuesVariable
+          spec:
+            labelName: namespace
+            matchers:
+            - kube_deployment_status_replicas{deployment="latency-api"}
+    - kind: ListVariable
+      spec:
+        name: pod
+        display:
+          name: Pod
+          hidden: false
+        allowAllValue: true
+        allowMultiple: true
+        customAllValue: .*
+        defaultValue: $__all
+        plugin:
+          kind: PrometheusLabelValuesVariable
+          spec:
+            labelName: pod
+            matchers:
+            - kube_pod_info{namespace="$namespace", pod=~"latency-api-.*"}
+    - kind: TextVariable
+      spec:
+        name: target_ms
+        display:
+          name: HPA target (ms)
+          hidden: false
+        value: '200'
+    panels:
+      readyReplicas:
+        kind: Panel
+        spec:
+          display:
+            name: Ready replicas
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last-number
+              format:
+                unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum(kube_deployment_status_replicas_ready{namespace="$namespace", deployment="latency-api"})
+      desiredReplicas:
+        kind: Panel
+        spec:
+          display:
+            name: HPA desired replicas
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last-number
+              format:
+                unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: max(kube_horizontalpodautoscaler_status_desired_replicas{namespace="$namespace", horizontalpodautoscaler=~".*latency-api.*"})
+      avgLatency:
+        kind: Panel
+        spec:
+          display:
+            name: Avg response time (HPA metric)
+            description: 'Request-weighted average of app_api_response_time_seconds over 1m: the value the autoscaler compares to the target.'
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last-number
+              format:
+                unit: milliseconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * sum(rate(app_api_response_time_seconds_sum{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace="$namespace",
+                    service="latency-api", pod=~"$pod"}[1m])), 0.001)
+      p95Latency:
+        kind: Panel
+        spec:
+          display:
+            name: p95 response time
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last-number
+              format:
+                unit: milliseconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * histogram_quantile(0.95, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])))
+      requestRate:
+        kind: Panel
+        spec:
+          display:
+            name: Request rate (req/s)
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last-number
+              format:
+                unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum(rate(app_api_response_time_seconds_count{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m]))
+      errorRate:
+        kind: Panel
+        spec:
+          display:
+            name: Error rate (5xx)
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last-number
+              format:
+                unit: percent
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 100 * sum(rate(app_api_response_time_seconds_count{namespace="$namespace", service="latency-api", pod=~"$pod", status=~"5.."}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace="$namespace",
+                    service="latency-api", pod=~"$pod"}[1m])), 0.001)
+      latencyVsTarget:
+        kind: Panel
+        spec:
+          display:
+            name: Avg response time (custom metric) vs HPA target
+            description: Per-pod and overall average response time. The HPA aims to keep the overall value at the target.
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: milliseconds
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * sum(rate(app_api_response_time_seconds_sum{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace="$namespace",
+                    service="latency-api", pod=~"$pod"}[1m])), 0.001)
+                  seriesNameFormat: all pods (HPA input)
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * sum by (pod) (rate(app_api_response_time_seconds_sum{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])) / clamp_min(sum by (pod) (rate(app_api_response_time_seconds_count{namespace="$namespace",
+                    service="latency-api", pod=~"$pod"}[1m])), 0.001)
+                  seriesNameFormat: '{{pod}}'
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: vector($target_ms)
+                  seriesNameFormat: HPA target
+      replicas:
+        kind: Panel
+        spec:
+          display:
+            name: 'Replicas: ready vs HPA desired vs min/max'
+            description: kube-state-metrics series. KEDA's HPA is named keda-hpa-latency-api.
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: decimal
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum(kube_deployment_status_replicas_ready{namespace="$namespace", deployment="latency-api"})
+                  seriesNameFormat: ready
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas{namespace="$namespace", horizontalpodautoscaler=~".*latency-api.*"})
+                  seriesNameFormat: desired ({{horizontalpodautoscaler}})
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_max_replicas{namespace="$namespace", horizontalpodautoscaler=~".*latency-api.*"})
+                  seriesNameFormat: max
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_min_replicas{namespace="$namespace", horizontalpodautoscaler=~".*latency-api.*"})
+                  seriesNameFormat: min
+      percentiles:
+        kind: Panel
+        spec:
+          display:
+            name: Response time percentiles
+            description: Estimated from the timer's SLO histogram buckets (25 ms to 10 s).
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: milliseconds
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * histogram_quantile(0.5, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])))
+                  seriesNameFormat: p50
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * histogram_quantile(0.95, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])))
+                  seriesNameFormat: p95
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * histogram_quantile(0.99, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])))
+                  seriesNameFormat: p99
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * sum(rate(app_api_response_time_seconds_sum{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace="$namespace",
+                    service="latency-api", pod=~"$pod"}[1m])), 0.001)
+                  seriesNameFormat: mean
+      ratePerPod:
+        kind: Panel
+        spec:
+          display:
+            name: Request rate per pod (req/s)
+            description: Watch load spread onto new pods as the HPA scales out.
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: decimal
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (pod) (rate(app_api_response_time_seconds_count{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m]))
+                  seriesNameFormat: '{{pod}}'
+      rateByEndpoint:
+        kind: Panel
+        spec:
+          display:
+            name: Request rate by endpoint and status (req/s)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: decimal
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (method, uri, status) (rate(app_api_response_time_seconds_count{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m]))
+                  seriesNameFormat: '{{method}} {{uri}} {{status}}'
+      latencyByEndpoint:
+        kind: Panel
+        spec:
+          display:
+            name: Avg response time by endpoint
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: milliseconds
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * sum by (method, uri) (rate(app_api_response_time_seconds_sum{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])) / clamp_min(sum by (method, uri) (rate(app_api_response_time_seconds_count{namespace="$namespace",
+                    service="latency-api", pod=~"$pod"}[1m])), 0.001)
+                  seriesNameFormat: '{{method}} {{uri}}'
+      inflight:
+        kind: Panel
+        spec:
+          display:
+            name: In-flight and queued requests per pod
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: decimal
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (pod) (app_api_inflight_requests{namespace="$namespace", service="latency-api", pod=~"$pod"})
+                  seriesNameFormat: in-flight {{pod}}
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (pod) (app_simulation_queue_depth{namespace="$namespace", service="latency-api", pod=~"$pod"})
+                  seriesNameFormat: queued {{pod}}
+      simulatedRate:
+        kind: Panel
+        spec:
+          display:
+            name: Simulated load per pod (req/s seen by app)
+            description: The app's own 5 s rate estimate that drives simulated latency.
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: decimal
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (pod) (app_simulation_request_rate{namespace="$namespace", service="latency-api", pod=~"$pod"})
+                  seriesNameFormat: '{{pod}}'
+      builtinVsCustom:
+        kind: Panel
+        spec:
+          display:
+            name: Built-in http.server.requests vs custom metric
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: milliseconds
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * sum(rate(http_server_requests_seconds_sum{namespace="$namespace", service="latency-api", pod=~"$pod", uri=~"/api/products.*"}[1m])) / clamp_min(sum(rate(http_server_requests_seconds_count{namespace="$namespace",
+                    service="latency-api", pod=~"$pod", uri=~"/api/products.*"}[1m])), 0.001)
+                  seriesNameFormat: Spring MVC avg
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 1000 * sum(rate(app_api_response_time_seconds_sum{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace="$namespace",
+                    service="latency-api", pod=~"$pod"}[1m])), 0.001)
+                  seriesNameFormat: custom metric avg
+      containerCpu:
+        kind: Panel
+        spec:
+          display:
+            name: Container CPU per pod (cores)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: decimal
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="$namespace", container="latency-api", pod=~"$pod"}[1m]))
+                  seriesNameFormat: '{{pod}}'
+      heap:
+        kind: Panel
+        spec:
+          display:
+            name: JVM heap used per pod
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: bytes
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (pod) (jvm_memory_used_bytes{namespace="$namespace", service="latency-api", pod=~"$pod", area="heap"})
+                  seriesNameFormat: used {{pod}}
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (pod) (jvm_memory_max_bytes{namespace="$namespace", service="latency-api", pod=~"$pod", area="heap"})
+                  seriesNameFormat: max {{pod}}
+      gcPause:
+        kind: Panel
+        spec:
+          display:
+            name: GC pause time per pod (s/s)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                position: bottom
+              yAxis:
+                format:
+                  unit: decimal
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (pod) (rate(jvm_gc_pause_seconds_sum{namespace="$namespace", service="latency-api", pod=~"$pod"}[1m]))
+                  seriesNameFormat: '{{pod}}'
+    layouts:
+    - kind: Grid
+      spec:
+        display:
+          title: Autoscaling overview
+          collapse:
+            open: true
+        items:
+        - x: 0
+          "y": 0
+          width: 4
+          height: 4
+          content:
+            $ref: '#/spec/panels/readyReplicas'
+        - x: 4
+          "y": 0
+          width: 4
+          height: 4
+          content:
+            $ref: '#/spec/panels/desiredReplicas'
+        - x: 8
+          "y": 0
+          width: 4
+          height: 4
+          content:
+            $ref: '#/spec/panels/avgLatency'
+        - x: 12
+          "y": 0
+          width: 4
+          height: 4
+          content:
+            $ref: '#/spec/panels/p95Latency'
+        - x: 16
+          "y": 0
+          width: 4
+          height: 4
+          content:
+            $ref: '#/spec/panels/requestRate'
+        - x: 20
+          "y": 0
+          width: 4
+          height: 4
+          content:
+            $ref: '#/spec/panels/errorRate'
+        - x: 0
+          "y": 4
+          width: 12
+          height: 8
+          content:
+            $ref: '#/spec/panels/latencyVsTarget'
+        - x: 12
+          "y": 4
+          width: 12
+          height: 8
+          content:
+            $ref: '#/spec/panels/replicas'
+    - kind: Grid
+      spec:
+        display:
+          title: 'Custom metric: app_api_response_time_seconds'
+          collapse:
+            open: true
+        items:
+        - x: 0
+          "y": 0
+          width: 12
+          height: 8
+          content:
+            $ref: '#/spec/panels/percentiles'
+        - x: 12
+          "y": 0
+          width: 12
+          height: 8
+          content:
+            $ref: '#/spec/panels/ratePerPod'
+        - x: 0
+          "y": 8
+          width: 12
+          height: 8
+          content:
+            $ref: '#/spec/panels/rateByEndpoint'
+        - x: 12
+          "y": 8
+          width: 12
+          height: 8
+          content:
+            $ref: '#/spec/panels/latencyByEndpoint'
+        - x: 0
+          "y": 16
+          width: 8
+          height: 8
+          content:
+            $ref: '#/spec/panels/inflight'
+        - x: 8
+          "y": 16
+          width: 8
+          height: 8
+          content:
+            $ref: '#/spec/panels/simulatedRate'
+        - x: 16
+          "y": 16
+          width: 8
+          height: 8
+          content:
+            $ref: '#/spec/panels/builtinVsCustom'
+    - kind: Grid
+      spec:
+        display:
+          title: JVM and container
+          collapse:
+            open: true
+        items:
+        - x: 0
+          "y": 0
+          width: 8
+          height: 8
+          content:
+            $ref: '#/spec/panels/containerCpu'
+        - x: 8
+          "y": 0
+          width: 8
+          height: 8
+          content:
+            $ref: '#/spec/panels/heap'
+        - x: 16
+          "y": 0
+          width: 8
+          height: 8
+          content:
+            $ref: '#/spec/panels/gcPause'

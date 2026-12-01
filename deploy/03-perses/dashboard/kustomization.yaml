@@ -1,0 +1,7 @@
+# The app team's part: just the dashboard, in the app's own namespace
+# (each namespace is a Perses project). No password, token or Grafana instance.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: hpa-demo
+resources:
+  - persesdashboard.yaml

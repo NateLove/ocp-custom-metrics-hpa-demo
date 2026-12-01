@@ -1,0 +1,30 @@
+# EXAMPLE, not applied by any kustomization. Lets a team view and edit Perses
+# dashboards in hpa-demo only. COO installs these ClusterRoles; a RoleBinding
+# limits them to one namespace. Replace the group with your team's group.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: perses-dashboard-editors
+  namespace: hpa-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: persesdashboard-editor-role
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: hpa-demo-developers
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: perses-datasource-viewers
+  namespace: hpa-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: persesdatasource-viewer-role
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: hpa-demo-developers
