@@ -21,9 +21,13 @@ flowchart LR
 
 For a detailed walkthrough of every component and how they interact, see
 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+
 For presenting, there’s a 20-slide deck with speaker notes:
 **[docs/custom-metric-hpa-on-openshift.pptx](docs/custom-metric-hpa-on-openshift.pptx)**
 (uses the Red Hat Display, Text and Mono fonts).
+
+To run a live demo against a deployed cluster, use **[docs/DEMO.md](docs/DEMO.md)** (run-of-show)
+with `./scripts/demo.sh` (interactive walkthrough: what to say, then the command, step by step).
 
 ## What's in the repo
 
@@ -38,6 +42,7 @@ deploy/
   03-perses/                           Alternative: same dashboard as Perses in the OpenShift console (COO)
 loadtest/                              k6 scripts, in-cluster Job, run/watch helpers
 scripts/verify-metrics.sh              checks every hop of the metric pipeline
+scripts/demo.sh                        interactive live-demo walkthrough (see docs/DEMO.md)
 ```
 
 ## The app
