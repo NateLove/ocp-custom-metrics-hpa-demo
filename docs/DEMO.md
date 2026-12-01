@@ -8,9 +8,15 @@ A live walkthrough of the deployed demo, about 40 minutes, in two parts of rough
 - **Part 2 · OpenShift (steps 7–14, ~28 min):** how the platform collects that metric and scales
   on it: the ServiceMonitor, Thanos, the Custom Metrics Autoscaler and HPA, then a live load test.
 
-`scripts/demo.sh` drives the terminal side: each step prints what to say, shows the command (or
-the real source lines from the repo), and waits for Enter before running it. This page adds what
-to have open, what to point at, and what to do when something misbehaves.
+There are two ways to run it:
+
+- **With the script:** `scripts/demo.sh` drives the terminal side. Each step prints what to say,
+  shows the command (or the real source lines from the repo), and waits for Enter before running it.
+- **By hand:** [Running it by hand](#running-it-by-hand) has the same 14 steps as plain commands
+  to copy and paste, plus where to show each thing in the console or your IDE instead.
+
+Either way, this page covers what to have open, what to point at, and what to do when something
+misbehaves.
 
 ```bash
 ./scripts/demo.sh             # whole demo
@@ -71,6 +77,193 @@ Use a large terminal font; the watch lines are about 110 characters wide.
 | 0:32 | 12 · Scale in | Dashboard | Scale-in is deliberately slower: a 2-minute window, then at most half the pods every 30 s. |
 | 0:36 | 13 · Dashboards | Dashboard | Walk the panels while scale-in finishes. |
 | 0:38 | 14 · Wrap-up | Terminal | Recap both halves; k6 errors stayed near zero; no custom code in the autoscaling path. |
+
+## Running it by hand
+
+The same 14 steps without `demo.sh`. Run the commands from the repo root. Each step names the
+console or IDE view to use if you'd rather not stay in the terminal.
+
+### Setup (once per terminal)
+
+```bash
+NS=hpa-demo
+ROUTE=$(oc -n $NS get route latency-api -o jsonpath='{.spec.host}')
+THANOS=$(oc -n openshift-monitoring get route thanos-querier -o jsonpath='{.spec.host}')
+TOKEN=$(oc whoami -t)
+AVG_Q='1000 * sum(rate(app_api_response_time_seconds_sum{namespace="hpa-demo",service="latency-api"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace="hpa-demo",service="latency-api"}[1m])), 0.001)'
+
+# Query Thanos and print one number
+q() { curl -sk -H "Authorization: Bearer $TOKEN" --data-urlencode "query=$1" "https://$THANOS/api/v1/query" \
+      | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else "no data")'; }
+
+# Send N light requests through the Route
+traffic() { for _ in $(seq "$1"); do curl -sk -o /dev/null "https://$ROUTE/api/products/$(( RANDOM % 25 + 1 ))"; done; }
+```
+
+### Part 1 · Spring Boot
+
+**1 · The app**
+
+```bash
+curl -sk https://$ROUTE/api/products/1 | python3 -m json.tool
+curl -sk https://$ROUTE/api/admin/simulation | python3 -m json.tool
+```
+
+Or in the browser: `https://<route>/swagger-ui.html`. Use **Try it out** on `GET /api/products/{id}`
+and `GET /api/admin/simulation`.
+
+**2 · Two dependencies**
+
+```bash
+grep -n -B1 -A1 -E '<artifactId>(spring-boot-starter-actuator|micrometer-registry-prometheus)</artifactId>' app/pom.xml
+```
+
+Or in the IDE: `app/pom.xml`, the `<dependencies>` section.
+
+**3 · Configuration**
+
+```bash
+awk '/^management:/{p=1} p&&/^# ---/{exit} p' app/src/main/resources/application.yaml
+```
+
+Or in the IDE: `app/src/main/resources/application.yaml`, the `management:` block.
+
+**4 · Recording the Timer**
+
+This one works best in the IDE: open
+`app/src/main/java/com/redhat/demo/latency/metrics/ResponseTimeMetricsFilter.java` and walk through
+`shouldNotFilter`, `doFilterInternal`, `record` and `SLO_BUCKETS`, top to bottom. In the terminal:
+
+```bash
+F=app/src/main/java/com/redhat/demo/latency/metrics/ResponseTimeMetricsFilter.java
+grep -n -A4  'protected boolean shouldNotFilter' $F
+grep -n -A14 'protected void doFilterInternal'  $F
+grep -n -A14 'private void record('             $F
+grep -n -A6  'SLO_BUCKETS = {'                  $F
+```
+
+**5 · Gauges**
+
+```bash
+grep -rn -E 'registry\.gauge\(|Gauge\.builder\(' app/src/main/java
+```
+
+Or in the IDE: the constructors of `ResponseTimeMetricsFilter` and `simulation/CapacitySimulator`.
+
+**6 · What Spring Boot publishes**
+
+```bash
+traffic 30
+
+# The meters Micrometer holds (names), and the Timer's state as JSON
+curl -sk https://$ROUTE/actuator/metrics | python3 -m json.tool | grep -E '"app\.|http.server.requests'
+curl -sk "https://$ROUTE/actuator/metrics/app.api.response.time?tag=uri:/api/products/%7Bid%7D" | python3 -m json.tool
+
+# The same Timer as Prometheus text (labels are sorted, so filter on each separately)
+curl -sk https://$ROUTE/actuator/prometheus | grep -E '^app_api_response_time_seconds_(count|sum)' | head -4
+curl -sk https://$ROUTE/actuator/prometheus | grep '^app_api_response_time_seconds_bucket' | grep -F 'products/{id}' | grep -F 'status="200"'
+curl -sk https://$ROUTE/actuator/prometheus | grep -E '^(app_api_inflight_requests|app_simulation_request_rate)'
+
+# Spring Boot's built-in timer for the same route
+curl -sk https://$ROUTE/actuator/prometheus | grep '^http_server_requests_seconds_count' | grep -F 'products/{id}' | grep -F 'status="200"'
+```
+
+Or in the browser: open `https://<route>/actuator/prometheus` and use Find for
+`app_api_response_time_seconds`. The raw page is long, but seeing it unfiltered makes the point
+that this is all Prometheus needs.
+
+### Part 2 · OpenShift
+
+**7 · What's deployed**
+
+```bash
+oc -n $NS get deploy,svc,route,servicemonitor
+oc -n $NS get servicemonitor latency-api -o yaml | sed -n '/^spec:/,$p'
+oc -n $NS get scaledobject,hpa
+```
+
+Or in the console: **Observe → Targets**, filtered to `hpa-demo`. The `latency-api` target is
+**Up**, scraped every 15 s from `/actuator/prometheus`, one target per pod.
+
+**8 · Collected by OpenShift monitoring**
+
+In the console: **Observe → Metrics**, paste the value of `$AVG_Q` (`echo "$AVG_Q"`), and click
+**Run queries**. Then try `app_api_response_time_seconds_count{namespace="hpa-demo"}` to show the
+raw series with their `pod` labels. In the terminal:
+
+```bash
+traffic 30; echo "avg latency: $(q "$AVG_Q") ms"
+```
+
+**9 · The autoscaler**
+
+In the console:
+- **Operators → Installed Operators → Custom Metrics Autoscaler → ScaledObject → latency-api**:
+  the YAML tab for the query, threshold and `metricType`; the Details tab for its conditions.
+- **Workloads → HorizontalPodAutoscalers → keda-hpa-latency-api**: the current value against the
+  target of 200, and min, max and current replicas.
+
+In the terminal:
+
+```bash
+oc -n $NS describe scaledobject latency-api | sed -n '/Triggers:/,/Events:/p'
+oc -n $NS describe hpa keda-hpa-latency-api | sed -n '/^Metrics:/,/^Events:/p'
+```
+
+**10 · Optional: slow pod without load** (only with exactly 1 pod running)
+
+```bash
+oc -n $NS port-forward deploy/latency-api 18080:8080 &
+curl -s -X PUT -H 'Content-Type: application/json' -d '{"baseLatencyMs":300}' localhost:18080/api/admin/simulation
+( for _ in $(seq 400); do curl -sk -o /dev/null https://$ROUTE/api/products/1; sleep 0.3; done ) &
+oc -n $NS get hpa -w            # expect 2 replicas within ~1-2 minutes; Ctrl-C when it scales
+```
+
+Reset afterwards:
+
+```bash
+curl -s -X PUT -H 'Content-Type: application/json' -d '{"baseLatencyMs":20}' localhost:18080/api/admin/simulation
+kill %2 %1                      # stop the traffic loop and the port-forward
+```
+
+**11 · Load test: scale out**
+
+Use two terminals, with the dashboard open beside them.
+
+```bash
+# Terminal A: start the load test and stream k6's progress (about 15 minutes)
+PEAK_RPS=600 STEP_DURATION=2m HOLD_DURATION=3m COOLDOWN=4m ./loadtest/run-in-cluster.sh
+
+# Terminal B: watch the autoscaler
+oc -n hpa-demo get hpa -w
+# or the fuller view, refreshing every 5 s
+./loadtest/watch-hpa.sh
+```
+
+To check the latency number while it runs, in a third terminal (after the setup block): `q "$AVG_Q"`.
+
+**12 · Scale in**
+
+Keep the HPA watch running after k6's last stage. To list the scaling decisions afterwards:
+
+```bash
+oc -n $NS get events --field-selector reason=SuccessfulRescale --sort-by=.lastTimestamp
+```
+
+**13 · Dashboards**
+
+- **Grafana:** `oc -n hpa-demo-grafana get route -o jsonpath='{.items[0].spec.host}'`, then the
+  *Latency API - Custom Metric HPA* dashboard.
+- **Perses:** console, **Observe → Dashboards (Perses)**, project `hpa-demo`.
+
+**14 · Wrap-up**
+
+k6 prints its summary in terminal A when the run ends: look at `http_req_failed` and
+`http_req_duration`. Then clean up:
+
+```bash
+oc -n hpa-demo-loadtest delete job k6-hpa-ramp
+```
 
 ## What to point at
 
