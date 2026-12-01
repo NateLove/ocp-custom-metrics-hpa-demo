@@ -2,12 +2,12 @@
 # Console -> Observe -> Dashboards (Perses). Usually set up once per cluster by the
 # platform team. If a `monitoring` UIPlugin already exists, add the perses block to
 # it instead of applying this file.
-apiVersion: monitoring.rhobs/v1alpha2
+apiVersion: observability.openshift.io/v1alpha1
 kind: UIPlugin
 metadata:
   name: monitoring
 spec:
-  type: monitoring
+  type: Monitoring
   monitoring:
     perses:
       enabled: true
