@@ -21,6 +21,9 @@ flowchart LR
 
 For a detailed walkthrough of every component and how they interact, see
 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+For presenting, there's a 17-slide deck with speaker notes:
+**[docs/custom-metric-hpa-on-openshift.pptx](docs/custom-metric-hpa-on-openshift.pptx)**
+(uses the Red Hat Display, Text and Mono fonts).
 
 ## What's in the repo
 
