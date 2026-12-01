@@ -11,7 +11,7 @@ The [README](../README.md) covers *how to run it*; this covers *how it works and
 - [6. The HPA control loop](#6-the-hpa-control-loop)
 - [7. Option A: Custom Metrics Autoscaler (KEDA)](#7-option-a-custom-metrics-autoscaler-keda)
 - [8. Option B: prometheus-adapter](#8-option-b-prometheus-adapter)
-- [9. Grafana](#9-grafana)
+- [9. Dashboards: Grafana and Perses](#9-dashboards-grafana-and-perses)
 - [10. The load-test bench](#10-the-load-test-bench)
 - [11. End-to-end timing](#11-end-to-end-timing)
 - [12. Security and RBAC](#12-security-and-rbac)
@@ -64,6 +64,10 @@ flowchart TB
     graf["Grafana + operator"]
   end
 
+  subgraph coo["openshift-cluster-observability-operator"]
+    perses["Perses + console plugin<br/>(dashboard lives in hpa-demo)"]
+  end
+
   kcm["kube-controller-manager<br/>HPA controller"]
 
   k6 --> svc
@@ -83,6 +87,7 @@ flowchart TB
   kcm -- "scale" --> deploy
   deploy --> pods
   graf -- "PromQL :9091" --> tq
+  perses -- "PromQL :9091" --> tq
 ```
 
 ---
@@ -96,7 +101,8 @@ flowchart TB
 | `openshift-monitoring` | Platform Prometheus, Thanos Querier, kube-state-metrics | Cluster Monitoring Operator |
 | `openshift-keda` | Custom Metrics Autoscaler operator, KEDA operator, metrics apiserver, admission webhook | OLM (`deploy/02a-…/operator`) |
 | `custom-metrics-adapter` | prometheus-adapter (option B only) | this repo (`deploy/02b-…`) |
-| `hpa-demo-grafana` | Grafana Operator, Grafana instance, datasource, dashboard | OLM + this repo (`deploy/03-grafana`) |
+| `hpa-demo-grafana` | Grafana Operator, Grafana instance, datasource, dashboard (option 3a) | OLM + this repo (`deploy/03-grafana`) |
+| `openshift-cluster-observability-operator` | Cluster Observability Operator, Perses, the console plugin (option 3b). The `PersesDashboard` itself lives in `hpa-demo` | OLM + this repo (`deploy/03-perses`) |
 | `hpa-demo-loadtest` | k6 Job and its script ConfigMap | this repo (`loadtest/`) |
 
 Keeping the load generator in its own namespace means it can be created and torn down without
@@ -325,7 +331,7 @@ It exposes two ports, each behind an auth proxy:
 
 | Port | Scope | Auth required | Used by |
 |---|---|---|---|
-| **9091** | All namespaces | Bearer token for a subject bound to `cluster-monitoring-view` | prometheus-adapter, Grafana, the console's Administrator view |
+| **9091** | All namespaces | Bearer token for a subject bound to `cluster-monitoring-view` | prometheus-adapter, Grafana, Perses, the console's Administrator view |
 | **9092** ("tenancy") | One namespace, given by the `namespace` query parameter; `prom-label-proxy` injects `namespace="…"` into every selector | Bearer token allowed to `get pods` in that namespace | KEDA, the console's Developer view |
 
 The 9092 path is why the KEDA setup only needs a namespace-scoped Role, not cluster-wide
@@ -540,7 +546,16 @@ HPA metric (the HPA takes the highest recommendation across metrics).
 
 ---
 
-## 9. Grafana
+## 9. Dashboards: Grafana and Perses
+
+The repo offers the same dashboard two ways, and both can run at once:
+
+- **Grafana** (`deploy/03-grafana`, section 9.1): a separate Grafana instance with its own Route
+  and login, run by the community Grafana Operator.
+- **Perses** (`deploy/03-perses`, section 9.3): the dashboard appears inside the OpenShift console,
+  run by Red Hat's Cluster Observability Operator. The app team only ships a `PersesDashboard`.
+
+### 9.1 Grafana
 
 `deploy/03-grafana` installs the community Grafana Operator (v5) and declares everything else
 as custom resources:
@@ -569,7 +584,7 @@ Operational details learned the hard way:
   read-only root filesystem, so that fails and the Prometheus plugin is never registered
   ("Plugin not registered", "Data source not found"). 12.x has these plugins built in.
 
-### 9.1 The dashboard
+### 9.2 The Grafana dashboard
 
 The dashboard (`deploy/03-grafana/instance/dashboards/latency-api-dashboard.json`) has four
 variables: `datasource`, `namespace` and `pod` (both filled from kube-state-metrics, so they
@@ -582,19 +597,46 @@ work before any app traffic), and `target_ms`, which draws the HPA target line.
 | Custom metric | Percentiles, req/s per pod (stacked), by endpoint and status, avg by endpoint, in-flight and queued, simulated per-pod rate, built-in vs custom timer | `app_api_*`, `app_simulation_*`, `http_server_requests_*` |
 | JVM & container | Container CPU, heap, GC pause, threads, process CPU, working set | cAdvisor + Micrometer JVM binders |
 
----
-
-### 9.2 Alternative: Perses in the OpenShift console
+### 9.3 Perses in the OpenShift console
 
 `deploy/03-perses` shows the same dashboard without Grafana, using Red Hat's Cluster
-Observability Operator (COO):
+Observability Operator (COO). It has been run end to end on a cluster with COO serving
+`perses.dev/v1alpha2`.
 
-| Piece | Scope | Owner | Role |
-|---|---|---|---|
-| COO (`cluster-observability-operator`) | cluster | platform team | Manages UI plugins and the Perses instance |
-| `UIPlugin monitoring` with `perses.enabled` | cluster | platform team | Adds **Observe → Dashboards (Perses)** to the console |
-| `PersesGlobalDatasource` (Thanos Querier :9091) | cluster | platform team | Default Prometheus datasource for every project |
-| `PersesDashboard latency-api` | `hpa-demo` | app team | The dashboard; each namespace is a Perses project |
+```mermaid
+flowchart LR
+  user["Console user<br/>Observe → Dashboards (Perses)"] --> plugin["monitoring console plugin<br/>(UIPlugin)"]
+  plugin --> perses["Perses<br/>openshift-cluster-observability-operator"]
+  dash["PersesDashboard latency-api<br/>namespace hpa-demo"] -. "synced by the Perses operator" .-> perses
+  gds["PersesGlobalDatasource<br/>thanos-querier-global-datasource"] -. synced .-> perses
+  perses -- "PromQL :9091, service-CA TLS" --> tq["Thanos Querier"]
+```
+
+| Piece | API | Scope | Owner | Role |
+|---|---|---|---|---|
+| COO (`cluster-observability-operator`) | OLM | cluster | platform team | Manages UI plugins, the Perses operator and the Perses instance |
+| `UIPlugin monitoring`, `type: Monitoring`, `monitoring.perses.enabled` | `observability.openshift.io/v1alpha1` | cluster | platform team | Adds **Observe → Dashboards (Perses)** to the console |
+| `PersesGlobalDatasource thanos-querier-global-datasource` | `perses.dev/v1alpha2` | cluster | platform team | Default Prometheus datasource for every project |
+| `PersesDashboard latency-api` | `perses.dev/v1alpha2` | `hpa-demo` | app team | The dashboard; each namespace is a Perses project |
+
+Notes from running it:
+
+- **The datasource is needed.** Enabling Perses creates one Thanos datasource,
+  `accelerators-thanos-querier-datasource`. It is a project-scoped `PersesDatasource` in
+  `openshift-cluster-observability-operator`, so only dashboards in that project can use it.
+  `thanos-global-datasource.yaml` copies its settings into a cluster-wide
+  `PersesGlobalDatasource`: Thanos Querier on 9091, TLS verified with the service CA at
+  `/ca/service-ca.crt`, and a `<name>-secret` reference that the Perses operator generates.
+- **Credentials.** The datasource carries no token of its own, so queries appear to run as the
+  logged-in console user. A user without `cluster-monitoring-view` may see empty panels on 9091.
+  Test with a non-admin user before relying on it.
+- **Status.** A new `PersesDashboard` reports `Available=Unknown`, "Starting reconciliation", for a
+  few seconds, then `Available=True`. A `Degraded` condition means Perses rejected part of the spec;
+  the Perses operator's log names the field.
+- **The panels.** `persesdashboard.yaml` was generated from the Grafana dashboard's queries: 18
+  panels in three collapsible groups, with the same `namespace`, `pod` and `target_ms` variables.
+  It leaves out Grafana-only features (scaling-event annotations, stacked areas) and three of the
+  JVM panels.
 
 How it differs from the Grafana option:
 
@@ -602,7 +644,7 @@ How it differs from the Grafana option:
   filtered by OpenShift RBAC. COO installs `persesdashboard-{viewer,editor}-role` and
   `persesdatasource-{viewer,editor}-role`, which a RoleBinding scopes to a namespace.
 - **The app team only ships a resource.** No instance, Secret, storage or version pin to manage,
-  which removes all three Grafana problems in section 9.
+  which removes all three Grafana problems in section 9.1.
 - **Dashboards as code.** `PersesDashboard` (`perses.dev/v1alpha2`) nests the Perses dashboard
   spec under `spec.config`: `display`, `duration`, `variables`, `panels` (a map of id → panel)
   and `layouts` (grids whose items `$ref` panels). Panels that name no datasource use the default
@@ -685,6 +727,7 @@ and at least 2 minutes (the scale-down window) plus a few 30-second steps to sca
 | `custom-metrics-adapter/prometheus-adapter` SA | `system:auth-delegator`; `extension-apiserver-authentication-reader` (kube-system); read namespaces, pods, services, nodes; `cluster-monitoring-view` | Run as an aggregated API server and query Thanos :9091 |
 | `kube-system/horizontal-pod-autoscaler` SA | `custom-metrics-server-resources` (read `custom.metrics.k8s.io`) | HPA controller reads the adapter's API |
 | `hpa-demo-grafana/grafana-thanos-reader` SA | `cluster-monitoring-view` | Grafana reads app and platform metrics (kube-state-metrics, cAdvisor) |
+| Console users of Perses | `persesdashboard-{viewer,editor}-role`, `persesdatasource-viewer-role` via RoleBinding in `hpa-demo` (`deploy/03-perses/rbac-example.yaml`); `cluster-monitoring-view` to see data on 9091 | See and edit the dashboard in their project only |
 
 All workloads run under `restricted-v2`: non-root, no privilege escalation, all capabilities
 dropped, `RuntimeDefault` seccomp.
@@ -712,7 +755,8 @@ Demo shortcuts to fix before production use:
 | `metricType: Value` | Latency is an average, not a total | Use `AverageValue` for totals like req/s |
 | Linear latency model | Makes the proportional HPA converge | Real latency curves saturate; combine with CPU or req/s metrics, lean on stabilization windows, and set sensible `maxReplicas` |
 | Short windows (15 s scrape, 1 m rate, 120 s scale-down) | Demo needs visible reactions within minutes | Longer windows avoid flapping on noisy traffic |
-| Ephemeral Grafana | Zero setup | Add a PVC or use an external database; or use the console's dashboards |
+| Ephemeral Grafana | Zero setup | Add a PVC or use an external database; or use Perses in the console (9.3) |
+| Two dashboard options | Grafana is familiar everywhere; Perses keeps users in the console with OpenShift RBAC | Platform team owns the instance and datasource either way; app teams ship only dashboard resources through GitOps |
 | In-memory data per pod | No dependencies | Any real state needs an external store, or scaling gives inconsistent reads |
 
 Two caveats apply to latency-based scaling in general:

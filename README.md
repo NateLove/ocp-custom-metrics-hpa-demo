@@ -1,8 +1,9 @@
 # OpenShift Custom-Metric HPA Demo (Spring Boot)
 
 A Spring Boot REST API that publishes a **custom response-time metric**, plus
-everything needed to make an OpenShift HPA scale on it, a **Grafana dashboard**
-to watch it happen, and a separate **k6 test bench** to drive load.
+everything needed to make an OpenShift HPA scale on it, a dashboard to watch it happen
+(**Grafana**, or **Perses** inside the OpenShift console), and a separate **k6 test bench**
+to drive load.
 
 ```mermaid
 flowchart LR
@@ -15,6 +16,7 @@ flowchart LR
   adapter -.alternative.-> hpa
   hpa -->|scale| app
   thanos --> grafana[Grafana dashboard]
+  thanos --> perses[Perses dashboard<br/>OpenShift console]
 ```
 
 For a detailed walkthrough of every component and how they interact, see
@@ -212,7 +214,20 @@ serving certificate from the service-ca operator, and the `APIService` CA bundle
 automatically. The rule in `adapter/configmap.yaml` also exposes `app_api_requests_per_second`
 if you want a second metric.
 
-### Step 3: Grafana dashboard
+### Step 3: dashboards (Grafana, Perses, or both)
+
+There are two ways to get the dashboard. Both show the same queries, and you can run them
+side by side:
+
+| | Grafana (3a) | Perses (3b) |
+|---|---|---|
+| Where you view it | Separate Grafana Route and login | OpenShift console, **Observe → Dashboards (Perses)** |
+| Operator | Community Grafana Operator | Red Hat Cluster Observability Operator (COO) |
+| Login and access | Local admin password; one service-account token reads all namespaces | Your OpenShift login; dashboards filtered by OpenShift RBAC |
+| What the app team ships | A Grafana instance, datasource and dashboard | Only a `PersesDashboard` in `hpa-demo` |
+| Panels | 24 | 18 (same queries; no annotations or stacked areas) |
+
+#### Step 3a: Grafana dashboard
 
 ```bash
 oc apply -k deploy/03-grafana/operator
@@ -242,40 +257,58 @@ The dashboard JSON (`deploy/03-grafana/instance/dashboards/latency-api-dashboard
 `datasource` variable. You can import it into any Grafana that has a Prometheus/Thanos
 datasource able to see `hpa-demo`.
 
-### Step 3 (alternative): Perses dashboards in the OpenShift console
+#### Step 3b: Perses dashboards in the OpenShift console
 
-This puts the same dashboard inside the OpenShift console, under **Observe → Dashboards (Perses)**.
-It uses Red Hat's Cluster Observability Operator (COO), with no separate Grafana, login or
-cluster-wide token. The app team ships only a `PersesDashboard` in its own namespace; access follows
-OpenShift RBAC. It needs COO 1.5+ on OCP 4.15+. Red Hat first released Perses dashboards as a
-Technology Preview, so check the support status for your COO version. You can run it alongside
-the Grafana option.
+This puts the dashboard inside the OpenShift console, under **Observe → Dashboards (Perses)**.
+It uses Red Hat's Cluster Observability Operator (COO), with no separate Grafana or login. The
+platform team installs COO and the datasource once; the app team ships only a `PersesDashboard`
+in its own namespace. It needs COO 1.5+ on OCP 4.15+. Red Hat first released Perses dashboards as
+a Technology Preview, so check the support status for your COO version.
+
+These steps have been run end to end on a cluster (COO serving `perses.dev/v1alpha2`).
 
 ```bash
 # 1. Operator (platform team, once per cluster)
 oc apply -k deploy/03-perses/operator
 oc -n openshift-cluster-observability-operator get csv -w   # wait for Succeeded
 
+oc api-resources | grep -i uiplugin                          # appears once the CSV succeeds
+
 # 2. Enable Perses in the console (cluster-scoped; if a `monitoring` UIPlugin
 #    already exists, add the perses block to it instead)
+oc get uiplugin
 oc apply -f deploy/03-perses/uiplugin/uiplugin.yaml
 oc get uiplugin monitoring -o jsonpath='{.status.conditions[*].type}{"\n"}'   # Reconciled Available
+oc api-resources --api-group=perses.dev                      # the manifests use v1alpha2
 
-# 3. A default Prometheus datasource for Thanos Querier. Check before creating one:
+# 3. A cluster-wide Thanos Querier datasource (platform team). A fresh COO install
+#    has none, so this is normally needed. Check first:
 oc get persesglobaldatasource
-#    only if none is listed as the default Prometheus datasource:
 oc apply -f deploy/03-perses/datasource/thanos-global-datasource.yaml
+oc get persesglobaldatasource thanos-querier-global-datasource \
+  -o jsonpath='{range .status.conditions[*]}{.type}={.status} {end}{"\n"}'   # Available=True Degraded=False
 
 # 4. The dashboard (app team)
 oc apply -k deploy/03-perses/dashboard
-oc -n hpa-demo get persesdashboard latency-api
+oc -n hpa-demo get persesdashboard latency-api \
+  -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}'
+#    "Starting reconciliation" right after creation is normal; it turns Available within a minute
 ```
 
 Then open **Observe → Dashboards (Perses)**, pick project `hpa-demo`, and open
 **Latency API - Custom Metric HPA**. It has the same panels as the Grafana dashboard (18 of the 24).
 
+- **Why a global datasource:** COO does create a Thanos datasource,
+  `accelerators-thanos-querier-datasource`, but it's a project-scoped `PersesDatasource` in
+  `openshift-cluster-observability-operator`, so only dashboards in that project can use it.
+  `thanos-global-datasource.yaml` copies its settings (Thanos Querier on :9091, service-CA TLS)
+  into a cluster-wide `PersesGlobalDatasource`. The `…-secret` it names is created by the Perses
+  operator; you don't create it.
 - **Access:** `deploy/03-perses/rbac-example.yaml` shows how to let a team group view and edit
   dashboards in `hpa-demo` only, using the ClusterRoles COO installs.
+- **Check with a non-admin user.** The datasource has no credentials of its own, so queries appear
+  to run as the logged-in user against port 9091. A user without `cluster-monitoring-view` may
+  see empty panels.
 - **Editing:** you can edit the dashboard in the console, but the next `oc apply` overwrites it,
   because the `PersesDashboard` in Git is the source of truth. To start from the Grafana JSON
   instead, use the console's **Import** (it converts Grafana JSON), or
@@ -441,6 +474,10 @@ Run `./scripts/verify-metrics.sh` first. It checks each hop in order.
 - **`custom.metrics.k8s.io` APIService not Available.** Check `oc -n custom-metrics-adapter logs deploy/prometheus-adapter` and that the `prometheus-adapter-tls` secret exists.
 - **HPA shows `<unknown>`.** There's no traffic yet, or it's still the first minute after startup. Send traffic and wait about 1 minute.
 - **Latency stays high after scaling.** Check the CPU-per-pod panel to see whether pods are CPU-throttled, or nodes are full and pods are `Pending`.
+- **Grafana: no datasource, or "Data source not found".** Check the operator log for `failed to authenticate with instance` (the admin password changed and the pod kept its old database: delete the Grafana pod) or, on Grafana 13, `plugin not registered` (keep `version: "12.2.0"` in `grafana.yaml`).
+- **Perses: `no matches for kind "UIPlugin"`.** COO isn't installed yet (`oc -n openshift-cluster-observability-operator get csv`), or the manifest uses the wrong group; it must be `observability.openshift.io/v1alpha1`.
+- **Perses: dashboard panels show no data.** Check `oc get persesglobaldatasource` lists a datasource with `Available=True`, send some traffic, and test as a user with `cluster-monitoring-view`.
+- **Perses: `PersesDashboard` stays in "Starting reconciliation" or turns Degraded.** Check `oc -n openshift-cluster-observability-operator get deploy | grep -i perses` and that deployment's logs for the rejected field.
 - **Load doesn't spread to new pods.** The Service balances per connection, not per request. Lower `server.tomcat.max-keep-alive-requests` in the app so connections turn over faster.
 - **k6 logs `connect: cannot assign requested address`.** The load generator ran out of local ports because it opened too many new connections; leave `NEW_CONNECTION_PER_ITERATION` unset. If the VU count sits at its maximum, raise `MAX_VUS`.
 
@@ -448,7 +485,10 @@ Run `./scripts/verify-metrics.sh` first. It checks each hop in order.
 
 ```bash
 oc delete -k loadtest
-oc delete -k deploy/03-grafana/instance && oc delete -k deploy/03-grafana/operator
+oc delete -k deploy/03-grafana/instance && oc delete -k deploy/03-grafana/operator   # if used
+oc delete -k deploy/03-perses/dashboard                                              # if used
+oc delete -f deploy/03-perses/datasource/thanos-global-datasource.yaml               # if you created it
+# Optionally (platform-wide): the monitoring UIPlugin, then COO's subscription and CSV
 oc delete -k deploy/02a-autoscaling-keda/scaledobject           # if used
 oc delete -k deploy/02b-autoscaling-prometheus-adapter/adapter  # if used (also removes APIServices)
 oc delete -k deploy/01-app
