@@ -124,7 +124,7 @@ sequenceDiagram
 
   C->>T: GET /api/products/7
   T->>F: doFilterInternal
-  F->>F: start = nanoTime(); inflight++
+  F->>F: record start time, increment in-flight gauge
   F->>D: chain.doFilter
   D->>S: run(supplier)
   S->>S: rateEstimator.increment()
@@ -135,7 +135,7 @@ sequenceDiagram
   S->>S: release permit
   S-->>D: Product
   D-->>F: response written (status 200)
-  F->>F: inflight--; read route template
+  F->>F: decrement in-flight gauge, read route template
   F->>M: Timer(app.api.response.time, tags).record(elapsed)
   F-->>C: 200 OK
 ```
