@@ -11,3 +11,18 @@ spec:
   configMapRef:
     name: latency-api-dashboard
     key: latency-api-dashboard.json
+---
+# Every app in the namespace: replicas, HPAs, traffic, CPU, memory, restarts
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: namespace-overview
+  namespace: hpa-demo-grafana
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: hpa-demo
+  resyncPeriod: 1m
+  configMapRef:
+    name: namespace-overview-dashboard
+    key: namespace-overview-dashboard.json

@@ -12,6 +12,10 @@ configMapGenerator:
     namespace: hpa-demo-grafana
     files:
       - dashboards/latency-api-dashboard.json
+  - name: namespace-overview-dashboard
+    namespace: hpa-demo-grafana
+    files:
+      - dashboards/namespace-overview-dashboard.json
 
 generatorOptions:
   disableNameSuffixHash: true

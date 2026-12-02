@@ -458,6 +458,10 @@ oc -n $NS get events --field-selector reason=SuccessfulRescale --sort-by=.lastTi
 >
 > If you show Perses, point out that it's inside the OpenShift console with the viewer's own
 > permissions, with no separate login.
+>
+> Finish on **HPA Demo - Namespace Overview**: the platform view of the whole namespace. It shows
+> every app's replicas, HPAs (including any at their maximum), traffic and resources, with nothing
+> demo-specific in it. Any Spring Boot app with a ServiceMonitor would show up the same way.
 
 - **Grafana:** `oc -n hpa-demo-grafana get route -o jsonpath='{.items[0].spec.host}'`, then the
   *Latency API - Custom Metric HPA* dashboard.

@@ -601,6 +601,23 @@ work before any app traffic), and `target_ms`, which draws the HPA target line.
 | Custom metric | Percentiles, req/s per pod (stacked), by endpoint and status, avg by endpoint, in-flight and queued, simulated per-pod rate, built-in vs custom timer | `app_api_*`, `app_simulation_*`, `http_server_requests_*` |
 | JVM & container | Container CPU, heap, GC pause, threads, process CPU, working set | cAdvisor + Micrometer JVM binders |
 
+### 9.2.1 The namespace overview dashboard
+
+A second dashboard, *HPA Demo - Namespace Overview*, covers every app in a namespace, generated
+for both Grafana and Perses by `scripts/dashboards/gen_namespace_dashboard.py`. It avoids anything
+demo-specific, so it works for any namespace:
+
+| Section | Source | Joined on `app` by |
+|---|---|---|
+| Apps, pods, HPAs, HPAs at max | kube-state-metrics | `deployment` / `horizontalpodautoscaler` labels |
+| Request rate, average and p95 latency, 5xx % | Spring Boot's `http_server_requests_seconds` (actuator excluded) | the `service` label the ServiceMonitor adds |
+| CPU, CPU % of request, memory, restarts | cAdvisor and kube-state-metrics pod series | the pod name, `<deployment>-<hash>-<suffix>` |
+
+Every query copies its grouping label into `app` with `label_replace`, so the Grafana table can
+merge one row per app across all those sources. The pod-name mapping covers Deployment pods only;
+StatefulSet or bare pods don't appear in the resource panels. Apps that aren't Spring Boot, or
+don't have a ServiceMonitor, appear in the scaling and resource panels but not the traffic ones.
+
 ### 9.3 Perses in the OpenShift console
 
 `deploy/03-perses` shows the same dashboard without Grafana, using Red Hat's Cluster
