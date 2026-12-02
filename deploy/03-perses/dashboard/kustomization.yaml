@@ -6,3 +6,6 @@ namespace: hpa-demo
 resources:
   - persesdashboard.yaml            # Latency API - Custom Metric HPA (the three demo apps)
   - persesdashboard-namespace.yaml  # HPA Demo - Namespace Overview (every app in the namespace)
+  - persesdashboard-app-latency-api.yaml
+  - persesdashboard-app-concurrency-api.yaml
+  - persesdashboard-app-cpu-api.yaml

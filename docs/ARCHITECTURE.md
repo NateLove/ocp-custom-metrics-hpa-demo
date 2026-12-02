@@ -618,6 +618,23 @@ merge one row per app across all those sources. The pod-name mapping covers Depl
 StatefulSet or bare pods don't appear in the resource panels. Apps that aren't Spring Boot, or
 don't have a ServiceMonitor, appear in the scaling and resource panels but not the traffic ones.
 
+### 9.2.2 Per-app dashboards
+
+`scripts/dashboards/gen_app_dashboards.py` generates one dashboard per demo app, for Grafana and
+Perses. They share a layout so you can flip between them; only the *scaling signal* section
+differs, because that's where the apps differ:
+
+| Dashboard | Scaling-signal panels |
+|---|---|
+| latency-api · Response-time HPA | Average latency vs 200 ms (overall, per pod); the app's own per-pod req/s, which drives its latency |
+| concurrency-api · Concurrency HPA | Requests in progress per pod vs 10; the total KEDA queries against target × ready pods; Little's-law concurrency vs the sampled in-flight gauge |
+| cpu-api · CPU HPA | CPU % of request vs 70 (overall, per pod); used vs requested cores; CFS throttling per pod |
+
+Each dashboard opens with a short note on how the app scales (Grafana only) and an overview: ready
+and desired replicas, the scaling signal against its target, req/s, average latency and 5xx %.
+Then come replicas against min/max, per-pod request rate, latency percentiles, requests by endpoint,
+and JVM and container panels. A **Pod** dropdown narrows everything to selected pods.
+
 ### 9.3 Perses in the OpenShift console
 
 `deploy/03-perses` shows the same dashboard without Grafana, using Red Hat's Cluster

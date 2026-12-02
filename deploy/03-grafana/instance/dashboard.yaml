@@ -26,3 +26,48 @@ spec:
   configMapRef:
     name: namespace-overview-dashboard
     key: namespace-overview-dashboard.json
+---
+# Per-app dashboard: latency-api
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: app-latency-api
+  namespace: hpa-demo-grafana
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: hpa-demo
+  resyncPeriod: 1m
+  configMapRef:
+    name: app-latency-api-dashboard
+    key: app-latency-api-dashboard.json
+---
+# Per-app dashboard: concurrency-api
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: app-concurrency-api
+  namespace: hpa-demo-grafana
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: hpa-demo
+  resyncPeriod: 1m
+  configMapRef:
+    name: app-concurrency-api-dashboard
+    key: app-concurrency-api-dashboard.json
+---
+# Per-app dashboard: cpu-api
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: app-cpu-api
+  namespace: hpa-demo-grafana
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: hpa-demo
+  resyncPeriod: 1m
+  configMapRef:
+    name: app-cpu-api-dashboard
+    key: app-cpu-api-dashboard.json

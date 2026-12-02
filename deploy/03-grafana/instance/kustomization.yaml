@@ -16,6 +16,18 @@ configMapGenerator:
     namespace: hpa-demo-grafana
     files:
       - dashboards/namespace-overview-dashboard.json
+  - name: app-latency-api-dashboard
+    namespace: hpa-demo-grafana
+    files:
+      - dashboards/app-latency-api-dashboard.json
+  - name: app-concurrency-api-dashboard
+    namespace: hpa-demo-grafana
+    files:
+      - dashboards/app-concurrency-api-dashboard.json
+  - name: app-cpu-api-dashboard
+    namespace: hpa-demo-grafana
+    files:
+      - dashboards/app-cpu-api-dashboard.json
 
 generatorOptions:
   disableNameSuffixHash: true

@@ -316,6 +316,7 @@ step13() {
   local graf; graf=$(oc -n hpa-demo-grafana get route -o jsonpath='{.items[0].spec.host}' 2>/dev/null)
   [[ -n "$graf" ]] && note "  Grafana: https://$graf  →  Latency API - Custom Metric HPA"
   [[ -n "$graf" ]] && note "           and  HPA Demo - Namespace Overview (every app in the namespace)"
+  [[ -n "$graf" ]] && note "           and  one per app: latency-api · Response-time HPA, concurrency-api · Concurrency HPA, cpu-api · CPU HPA"
   oc -n "$NS" get persesdashboard latency-api >/dev/null 2>&1 && note "  Perses:  ${CONSOLE:-<console>}  →  Observe → Dashboards (Perses), project $NS"
   (( ${#APPS_PRESENT[@]} > 1 )) && say "Start with the Compare apps row: ready replicas, latency, requests in progress per pod and CPU for all three apps, each with its target line. Then pick one app in the App selector for the detail below."
   say "Point out: the HPA input line crossing the dashed target, the desired-replicas step up and back down, request rate per pod spreading as pods are added, and container CPU staying modest - the latency here comes from the model, not from CPU throttling."

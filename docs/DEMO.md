@@ -459,6 +459,10 @@ oc -n $NS get events --field-selector reason=SuccessfulRescale --sort-by=.lastTi
 > If you show Perses, point out that it's inside the OpenShift console with the viewer's own
 > permissions, with no separate login.
 >
+> For questions about one app, open its own dashboard (*latency-api · Response-time HPA*,
+> *concurrency-api · Concurrency HPA*, *cpu-api · CPU HPA*). Each leads with that app's scaling
+> signal against its target, per pod.
+>
 > Finish on **HPA Demo - Namespace Overview**: the platform view of the whole namespace. It shows
 > every app's replicas, HPAs (including any at their maximum), traffic and resources, with nothing
 > demo-specific in it. Any Spring Boot app with a ServiceMonitor would show up the same way.
