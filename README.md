@@ -1,4 +1,4 @@
-# OpenShift Custom-Metric HPA Demo (Spring Boot)
+# OpenShift Custom Metric HPA Demo (Spring Boot)
 
 A Spring Boot REST API that publishes a **custom response-time metric**, plus
 everything needed to make an OpenShift HPA scale on it, a dashboard to watch it happen
