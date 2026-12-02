@@ -1,0 +1,48 @@
+# cpu-api: a standard autoscaling/v2 HPA on CPU utilisation. No KEDA, no custom
+# metrics: the HPA reads pod CPU from the resource metrics API (metrics.k8s.io),
+# which OpenShift monitoring serves out of the box.
+#
+# averageUtilization is a percentage of the pod's CPU REQUEST (500m in cpu-api.yaml),
+# not of its limit: 70% = 350m per pod on average.
+# desired = ceil(current * averageUtilization / 70)
+#
+# Same behaviour policies as the KEDA-managed HPAs, so the three apps compare fairly.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cpu-api
+  namespace: hpa-demo
+  labels:
+    app: cpu-api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cpu-api
+  minReplicas: 1
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 15
+        - type: Pods
+          value: 2
+          periodSeconds: 15
+    scaleDown:
+      stabilizationWindowSeconds: 120
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 50
+          periodSeconds: 30

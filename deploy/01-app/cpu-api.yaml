@@ -1,0 +1,142 @@
+# cpu-api: autoscaled by a standard HPA on CPU utilisation (no custom metrics).
+# Same image as latency-api (one build), different simulation settings.
+# Each request burns ~3 ms of real CPU, so CPU usage tracks load. The HPA targets 70% of
+# the 500m CPU request (350m per pod), roughly 100 req/s per pod.
+# HPA: deploy/02c-cpu-hpa/hpa.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cpu-api
+  labels:
+    app: cpu-api
+    app.kubernetes.io/name: cpu-api
+    app.kubernetes.io/part-of: hpa-demo
+  annotations:
+    image.openshift.io/triggers: >-
+      [{"from":{"kind":"ImageStreamTag","name":"latency-api:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"cpu-api\")].image"}]
+spec:
+  # replicas omitted: the HPA owns the replica count
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: cpu-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: cpu-api
+        app.kubernetes.io/name: cpu-api
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: cpu-api
+          image: image-registry.openshift-image-registry.svc:5000/hpa-demo/latency-api:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: SPRING_APPLICATION_NAME
+              value: cpu-api
+            - name: DEMO_SIMULATION_BASE_LATENCY_MS
+              value: "5"
+            - name: DEMO_SIMULATION_LATENCY_PER_RPS_MS
+              value: "0"
+            - name: DEMO_SIMULATION_JITTER_MS
+              value: "2"
+            - name: DEMO_SIMULATION_CPU_WORK_MS
+              value: "3"
+            - name: DEMO_SIMULATION_MAX_CONCURRENCY
+              value: "256"
+          resources:
+            requests:
+              cpu: 500m
+              memory: 384Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cpu-api
+  labels:
+    app: cpu-api
+spec:
+  selector:
+    app: cpu-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: cpu-api
+  labels:
+    app: cpu-api
+  annotations:
+    haproxy.router.openshift.io/balance: roundrobin
+    haproxy.router.openshift.io/disable_cookies: "true"
+spec:
+  to:
+    kind: Service
+    name: cpu-api
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: cpu-api
+  labels:
+    app: cpu-api
+spec:
+  selector:
+    matchLabels:
+      app: cpu-api
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      scheme: http
+      interval: 15s
+      scrapeTimeout: 10s

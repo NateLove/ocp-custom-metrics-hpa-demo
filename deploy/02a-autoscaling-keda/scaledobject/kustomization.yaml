@@ -5,3 +5,5 @@ resources:
   - thanos-reader-rbac.yaml
   - triggerauthentication.yaml
   - scaledobject.yaml
+  # concurrency-api (comparison app): requests in progress, AverageValue
+  - scaledobject-concurrency.yaml

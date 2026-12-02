@@ -11,6 +11,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param jitterMs          +/- random noise
  * @param rateWindowSeconds window used to estimate this pod's request rate
  * @param maxConcurrency    hard cap on concurrent "work"; excess requests queue
+ * @param cpuWorkMs         CPU-bound work per request (busy loop), for CPU-based autoscaling
  */
 @ConfigurationProperties(prefix = "demo.simulation")
 public record SimulationProperties(
@@ -18,5 +19,6 @@ public record SimulationProperties(
         @DefaultValue("1.0") double latencyPerRpsMs,
         @DefaultValue("5") int jitterMs,
         @DefaultValue("5") int rateWindowSeconds,
-        @DefaultValue("64") int maxConcurrency) {
+        @DefaultValue("64") int maxConcurrency,
+        @DefaultValue("0") double cpuWorkMs) {
 }

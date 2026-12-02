@@ -16,6 +16,7 @@ The [README](../README.md) covers *how to run it*; this covers *how it works and
 - [11. End-to-end timing](#11-end-to-end-timing)
 - [12. Security and RBAC](#12-security-and-rbac)
 - [13. Design decisions and production considerations](#13-design-decisions-and-production-considerations)
+- [14. Comparing three scaling signals](#14-comparing-three-scaling-signals)
 
 ---
 
@@ -96,7 +97,7 @@ flowchart TB
 
 | Namespace | What lives there | Managed by |
 |---|---|---|
-| `hpa-demo` | App Deployment, Service, Route, BuildConfig/ImageStream, ServiceMonitor, ScaledObject + TriggerAuthentication (A) or HPA (B), `thanos` SA | this repo (`deploy/01-app`, `02a`/`02b`) |
+| `hpa-demo` | App Deployment, Service, Route, BuildConfig/ImageStream, ServiceMonitor, ScaledObject + TriggerAuthentication (A) or HPA (B), `thanos` SA; optionally the `concurrency-api` and `cpu-api` comparison apps with their own ScaledObject and HPA (section 14) | this repo (`deploy/01-app`, `02a`/`02b`) |
 | `openshift-user-workload-monitoring` | Prometheus for user projects, Thanos sidecar | Cluster Monitoring Operator (enabled in `deploy/00-…`) |
 | `openshift-monitoring` | Platform Prometheus, Thanos Querier, kube-state-metrics | Cluster Monitoring Operator |
 | `openshift-keda` | Custom Metrics Autoscaler operator, KEDA operator, metrics apiserver, admission webhook | OLM (`deploy/02a-…/operator`) |
@@ -224,6 +225,9 @@ oscillates. Section 6.3 works through an example.
 On top of the linear model a fair `Semaphore` (`max-concurrency`, 64) caps concurrent work per
 pod. Above roughly 240 req/s per pod requests queue for a permit, adding real queueing delay. It
 only applies far above the target, where it makes scale-up more aggressive, which is harmless.
+
+A third knob, `cpu-work-ms` (default 0), adds a busy loop of real CPU work to every request,
+so CPU usage tracks load. Only the `cpu-api` comparison app turns it on (section 14).
 
 The simulator's settings are runtime-tunable per pod through `GET/PUT /api/admin/simulation`,
 and exported as gauges (`app_simulation_request_rate`, `…_queue_depth`, `…_busy_workers`,
@@ -670,6 +674,10 @@ Stages, as fractions of `PEAK_RPS`: baseline (≈1/12) for 1 m → 33% → 66% �
 hold 5 m → drop to baseline over 1 m → hold baseline 5 m to watch scale-in. Requests are split
 60% `GET /api/products/{id}`, 30% `GET /api/products?q=…`, 10% `POST /api/products`.
 
+With `TARGETS` (several base URLs), each app gets its own scenario with the same stages, tagged
+with the app's name, so the comparison apps receive identical load; `PEAK_RPS` is per app.
+`run-in-cluster.sh` targets every demo app that has a Service in `hpa-demo`.
+
 VUs needed ≈ arrival rate × response time. At 1500 req/s and 600 ms that's 900 VUs, so raise
 `MAX_VUS` for high peaks or k6 reports `dropped_iterations`.
 
@@ -767,3 +775,94 @@ Two caveats apply to latency-based scaling in general:
 2. **Cold-start costs land on the metric.** New JVMs are slow for their first requests, so the
    average can briefly rise right after a scale-out. Readiness gating and the 0.1 tolerance
    absorb most of it.
+
+---
+
+## 14. Comparing three scaling signals
+
+The same image also runs as two more Deployments in `hpa-demo`. All three get identical load
+from k6, and each scales on a different signal, which makes the trade-offs visible on one
+dashboard.
+
+```mermaid
+flowchart LR
+  k6["k6: same profile<br/>per app"] --> la["latency-api"]
+  k6 --> ca["concurrency-api"]
+  k6 --> cp["cpu-api"]
+  la -- "avg response time<br/>(Thanos, :9092)" --> k1["KEDA<br/>metricType: Value, 200"]
+  ca -- "requests in progress<br/>(Thanos, :9092)" --> k2["KEDA<br/>metricType: AverageValue, 10"]
+  cp -- "pod CPU<br/>(metrics.k8s.io)" --> h3["HPA<br/>Utilization 70%"]
+  k1 --> hpa1["HPA keda-hpa-latency-api"]
+  k2 --> hpa2["HPA keda-hpa-concurrency-api"]
+```
+
+| | `latency-api` | `concurrency-api` | `cpu-api` |
+|---|---|---|---|
+| Simulation | 20 ms + 1 ms per req/s per pod | constant ~100 ms | 5 ms + ~3 ms busy CPU work |
+| CPU request | 200m | 200m | 500m |
+| Signal | `1000 × sum(rate(_sum)) ÷ sum(rate(_count))` | `sum(rate(_sum[1m]))` | CPU used ÷ CPU requested |
+| Source | Thanos :9092 via KEDA | Thanos :9092 via KEDA | resource metrics API |
+| HPA metric type | External, `Value` | External, `AverageValue` | Resource, `Utilization` |
+| Desired replicas | `ceil(n × ms ÷ 200)` | `ceil(total ÷ 10)` | `ceil(n × util ÷ 70)` |
+| Manifests | `02a/.../scaledobject.yaml` | `02a/.../scaledobject-concurrency.yaml` | `02c-cpu-hpa/hpa.yaml` |
+
+All three HPAs share min/max (1/10) and the behaviour policies of section 6.2, so differences
+come from the signals alone.
+
+### 14.1 Concurrency from Little's law
+
+Little's law says the average number of requests in a system equals arrival rate × time each
+spends there. Summed over a window, `app_api_response_time_seconds_sum` grows by exactly the
+time spent serving requests, so
+
+```promql
+sum(rate(app_api_response_time_seconds_sum{service="concurrency-api"}[1m]))
+```
+
+is "seconds of serving per second", which is the average number of requests in progress across
+all pods. It needs no new metric, and unlike the `app_api_inflight_requests` gauge it's an average
+over the minute rather than a value sampled at scrape time.
+
+Concurrency adds up across pods, so `metricType: AverageValue` is right: the HPA divides the total
+by the replica count and aims for 10 per pod. That's `desired = ceil(total ÷ 10)`, proportional to
+load by construction, so it converges without the care section 6.3 describes for latency.
+
+`concurrency-api`'s response time stays at about 100 ms however busy it is. A latency HPA would
+never scale it, yet it needs more pods as load grows. It's the most common real-world case:
+services that don't slow down until they suddenly fall over.
+
+### 14.2 CPU, the standard baseline
+
+`cpu-api` uses an ordinary `autoscaling/v2` HPA with a `Resource` metric. No KEDA, no Prometheus
+query: the HPA reads pod CPU from `metrics.k8s.io`, which OpenShift serves out of the box.
+
+- **Utilisation is relative to the request.** `averageUtilization: 70` means 70% of the pod's CPU
+  *request* (500m), so 350m per pod on average. The limit (1 CPU) only caps bursts.
+- **It only tracks load when requests cost CPU.** `cpu-api` burns ~3 ms of CPU per request on
+  purpose. `latency-api` and `concurrency-api` mostly sleep, so a CPU HPA on them would barely move,
+  like any I/O-bound service waiting on a database.
+- **Its pod count depends on the hardware.** The same req/s needs more pods on slower nodes or
+  heavier requests, so CPU targets need re-tuning as code and infrastructure change.
+- **Start-up noise.** JVM start-up burns CPU. The HPA leaves out pods that aren't ready, but a burst
+  just after readiness can nudge it up; the scale-down window absorbs that.
+
+### 14.3 What to look for during the load test
+
+| Moment | latency-api | concurrency-api | cpu-api |
+|---|---|---|---|
+| First ramp step | Latency rises gradually; may not cross 200 ms | Concurrency per pod crosses 10 early; scales first | CPU crosses 70% at moderate load |
+| Peak | Settles ~4 pods, ~170 ms | Settles ~6 pods, ~10 in progress per pod, latency still ~100 ms | Settles ~5–7 pods |
+| What users feel | Latency spikes until pods arrive | Flat latency throughout | Latency mostly flat until CPU saturates |
+| Scale-in | Same 2-minute window and halving for all three | | |
+
+### 14.4 Which to use
+
+| Signal | Strengths | Weaknesses | Good fit |
+|---|---|---|---|
+| Latency | Measures what users feel; target is an SLO | Not proportional to load; rises for reasons pods can't fix (a slow database) | Secondary signal or alert; services whose slowness is CPU or thread bound in the pod |
+| Concurrency | Proportional to load; works for I/O-bound services; no tuning per hardware | Needs a per-pod capacity number (10 here) | Primary signal for request/response APIs (Knative's default) |
+| CPU | No custom metrics or extra components; supported everywhere | Blind to I/O-bound work; depends on CPU requests and hardware; JVM warm-up noise | CPU-bound services; a safety net next to another signal |
+
+These can be combined. A ScaledObject can list several triggers, for example concurrency plus
+CPU, and the HPA takes the highest recommendation of all of them.
+

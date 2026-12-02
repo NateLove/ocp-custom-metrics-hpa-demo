@@ -68,6 +68,9 @@ demo:
     jitter-ms: 5
     rate-window-seconds: 5
     max-concurrency: 64
+    # CPU-bound busy work per request (ms). 0 = off. cpu-api sets it so its CPU
+    # usage tracks load, for a standard CPU-based HPA.
+    cpu-work-ms: 0
   metrics:
     # Only requests whose path starts with this prefix are recorded in the custom metric
     path-prefix: /api/

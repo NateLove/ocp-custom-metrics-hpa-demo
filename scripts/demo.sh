@@ -60,6 +60,42 @@ discover() {
   if oc -n "$NS" get hpa keda-hpa-latency-api >/dev/null 2>&1; then HPA=keda-hpa-latency-api
   elif oc -n "$NS" get hpa latency-api >/dev/null 2>&1; then HPA=latency-api
   else HPA=""; fi
+  # Comparison apps deployed alongside latency-api (same image, different scaling signals)
+  APPS_PRESENT=()
+  for a in latency-api concurrency-api cpu-api; do
+    oc -n "$NS" get deploy "$a" >/dev/null 2>&1 && APPS_PRESENT+=("$a")
+  done
+}
+
+hpa_for() { # the HPA that scales app $1 (KEDA-generated or plain)
+  if oc -n "$NS" get hpa "keda-hpa-$1" >/dev/null 2>&1; then echo "keda-hpa-$1"
+  elif oc -n "$NS" get hpa "$1" >/dev/null 2>&1; then echo "$1"; fi
+}
+
+# One line per app: replicas, and the HPA's current metric against its target
+compare_block() {
+  local a h ready desired cur tgt kind
+  printf '%s%s%s\n' "$B" "$(date +%H:%M:%S)" "$R"
+  for a in "${APPS_PRESENT[@]}"; do
+    h=$(hpa_for "$a")
+    ready=$(oc -n "$NS" get deploy "$a" -o jsonpath='{.status.readyReplicas}' 2>/dev/null)
+    if [[ -n "$h" ]]; then
+      desired=$(oc -n "$NS" get hpa "$h" -o jsonpath='{.status.desiredReplicas}' 2>/dev/null)
+      cur=$(oc -n "$NS" get hpa "$h" -o jsonpath='{.status.currentMetrics[0].external.current.value}{.status.currentMetrics[0].external.current.averageValue}{.status.currentMetrics[0].resource.current.averageUtilization}' 2>/dev/null)
+      tgt=$(oc -n "$NS" get hpa "$h" -o jsonpath='{.spec.metrics[0].external.target.value}{.spec.metrics[0].external.target.averageValue}{.spec.metrics[0].resource.target.averageUtilization}' 2>/dev/null)
+      case "$a" in
+        latency-api)     kind="avg latency ms " ;;
+        concurrency-api) kind="in progress/pod" ;;
+        cpu-api)         kind="CPU % of request" ;;
+        *)               kind="metric         " ;;
+      esac
+      [[ "$a" == concurrency-api && -n "$cur" ]] && cur=$(python3 -c 'import sys; v=sys.argv[1]; n=float(v[:-1])/1000 if v.endswith("m") else float(v); print("%.1f" % n)' "$cur" 2>/dev/null || echo "$cur")
+      [[ "$a" == latency-api ]] && cur=$(qty "$cur")
+      printf '  %-16s pods ready=%-2s desired=%-2s │ %s %7s  (target %s)\n' "$a" "${ready:-0}" "${desired:--}" "$kind" "${cur:--}" "${tgt:--}"
+    else
+      printf '  %-16s pods ready=%-2s  (no HPA)\n' "$a" "${ready:-0}"
+    fi
+  done
 }
 
 # PromQL instant query against Thanos Querier -> one number, "-" if empty
@@ -97,7 +133,7 @@ watch_status() {
   note "  Ctrl-C ends the watch and moves on."
   trap 'stop=1' INT
   while (( stop == 0 && SECONDS - start < limit )); do
-    status_line
+    if (( ${#APPS_PRESENT[@]} > 1 )); then compare_block; else status_line; fi
     [[ -n "$until_fn" ]] && $until_fn && break
     for _ in $(seq "$WATCH_INTERVAL"); do (( stop )) && break; sleep 1; done
   done
@@ -122,7 +158,12 @@ k6_done() {
   local s; s=$(oc -n "$K6_NS" get job k6-hpa-ramp -o jsonpath='{.status.succeeded}{.status.failed}' 2>/dev/null)
   [[ -n "$s" ]]
 }
-scaled_in() { [[ "$(oc -n "$NS" get deploy latency-api -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" == 1 ]]; }
+scaled_in() { # every app back at 1 ready pod
+  local a
+  for a in "${APPS_PRESENT[@]:-latency-api}"; do
+    [[ "$(oc -n "$NS" get deploy "$a" -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" == 1 ]] || return 1
+  done
+}
 
 # ------------------------------------------------------------------ steps
 # ================================ Part 1: Spring Boot =======================
@@ -194,6 +235,9 @@ step7() {
   banner 7 "What's deployed"
   say "Everything for the app lives in one namespace. There's no Prometheus and no autoscaler code here: a Deployment, a ServiceMonitor that asks OpenShift to scrape the endpoint we just saw, and a ScaledObject that tells the autoscaler what to watch."
   run "oc -n $NS get deploy,svc,route,servicemonitor"
+  if (( ${#APPS_PRESENT[@]} > 1 )); then
+    say "Three apps from the same image, each with its own autoscaler: latency-api scales on response time, concurrency-api on requests in progress, and cpu-api on CPU with a standard HPA. They'll all get the same load."
+  fi
   run "oc -n $NS get servicemonitor latency-api -o jsonpath='{range .spec.endpoints[*]}port={.port} path={.path} interval={.interval}{\"\\n\"}{end}'"
   oc -n "$NS" get scaledobject >/dev/null 2>&1 && run "oc -n $NS get scaledobject"
   [[ -n "$HPA" ]] && run "oc -n $NS get hpa $HPA" || warn "No HPA found in $NS - apply deploy/02a or 02b first."
@@ -219,6 +263,12 @@ step9() {
   fi
   [[ -n "$HPA" ]] && run "oc -n $NS describe hpa $HPA | sed -n '/^Metrics:/,/^Events:/p'"
   say "The HPA's rule: desired = ceil(current × metric ÷ target), with a 10% dead band. Scale-up is immediate; scale-down waits two minutes."
+  if (( ${#APPS_PRESENT[@]} > 1 )); then
+    say "The other two apps, for comparison. concurrency-api: a second ScaledObject whose query is sum(rate(..._sum[1m])) - total time spent per second, which by Little's law is the average number of requests in progress - with metricType AverageValue, so the HPA divides that total by the number of pods and aims for 10 each. cpu-api: a plain autoscaling/v2 HPA on CPU, 70% of the pods' CPU request, with no KEDA and no custom metric."
+    run "oc -n $NS get scaledobject,hpa"
+    oc -n "$NS" get scaledobject concurrency-api >/dev/null 2>&1 && \
+      run "oc -n $NS get scaledobject concurrency-api -o jsonpath='{.spec.triggers[0].metricType}{\" threshold \"}{.spec.triggers[0].metadata.threshold}{\"\\n\"}{.spec.triggers[0].metadata.query}{\"\\n\"}'"
+  fi
 }
 
 step10() {
@@ -247,13 +297,17 @@ step11() {
   note "  Open the dashboard now: Grafana (Latency API - Custom Metric HPA) or Observe → Dashboards (Perses), project $NS."
   run "PEAK_RPS=$PEAK_RPS ./loadtest/run-in-cluster.sh > $K6_LOG 2>&1 &"
   sleep 5
-  say "Watch three numbers: latency climbs past 200, desired pods jumps, then latency comes back down as the new pods take traffic. Expect about 1-2 minutes of lag."
+  if (( ${#APPS_PRESENT[@]} > 1 )); then
+    say "All ${#APPS_PRESENT[@]} apps get exactly the same load. Watch each app's own signal against its own target: latency-api's average latency, concurrency-api's requests in progress per pod, cpu-api's CPU. They scale at different moments and settle at different pod counts. The Compare apps row on the dashboard shows the same thing."
+  else
+    say "Watch three numbers: latency climbs past 200, desired pods jumps, then latency comes back down as the new pods take traffic. Expect about 1-2 minutes of lag."
+  fi
   watch_status 3600 k6_done
 }
 
 step12() {
   banner 12 "Scale in"
-  say "Load has dropped. Scale-in is deliberately slower: the HPA keeps the highest recommendation of the last two minutes, then removes at most half the pods every 30 seconds."
+  say "Load has dropped. All the HPAs use the same scale-in policy, which is deliberately slower: the HPA keeps the highest recommendation of the last two minutes, then removes at most half the pods every 30 seconds."
   watch_status 600 scaled_in
 }
 
@@ -262,6 +316,7 @@ step13() {
   local graf; graf=$(oc -n hpa-demo-grafana get route -o jsonpath='{.items[0].spec.host}' 2>/dev/null)
   [[ -n "$graf" ]] && note "  Grafana: https://$graf  →  Latency API - Custom Metric HPA"
   oc -n "$NS" get persesdashboard latency-api >/dev/null 2>&1 && note "  Perses:  ${CONSOLE:-<console>}  →  Observe → Dashboards (Perses), project $NS"
+  (( ${#APPS_PRESENT[@]} > 1 )) && say "Start with the Compare apps row: ready replicas, latency, requests in progress per pod and CPU for all three apps, each with its target line. Then pick one app in the App selector for the detail below."
   say "Point out: the HPA input line crossing the dashed target, the desired-replicas step up and back down, request rate per pod spreading as pods are added, and container CPU staying modest - the latency here comes from the model, not from CPU throttling."
 }
 
@@ -272,6 +327,7 @@ step14() {
     run "grep -E 'http_req_failed|http_req_duration|iterations\\.|dropped_iterations' $K6_LOG | tail -6"
   fi
   say "Recap. Spring Boot side: two dependencies, a few lines of config, one filter recording a Micrometer Timer, published on /actuator/prometheus. OpenShift side: a ServiceMonitor, user-workload monitoring and Thanos, and the Custom Metrics Autoscaler driving a standard HPA. No custom code in the autoscaling path."
+  (( ${#APPS_PRESENT[@]} > 1 )) && say "The comparison: latency scales on what users feel but only works when slowness is in the pods; concurrency scales in proportion to load and is the best general signal for request/response APIs; CPU needs no custom metrics but only tracks load when requests are CPU-bound and requests are sized right."
   if oc -n "$K6_NS" get job k6-hpa-ramp >/dev/null 2>&1 && ask "Delete the k6 job?"; then
     run "oc -n $K6_NS delete job k6-hpa-ramp"
   fi
@@ -283,7 +339,7 @@ oc whoami >/dev/null 2>&1 || { echo "Not logged in: oc login first"; exit 1; }
 discover
 [[ -z "$ROUTE" ]] && { echo "No route latency-api in $NS - deploy the app first (README Step 1)"; exit 1; }
 [[ -z "$THANOS" ]] && warn "No thanos-querier route; Thanos numbers will show '?'."
-printf '%sCustom-metric HPA demo%s  namespace=%s  HPA=%s  route=%s\n' "$B" "$R" "$NS" "${HPA:-none}" "$ROUTE"
+printf '%sCustom-metric HPA demo%s  namespace=%s  HPA=%s  route=%s  apps=%s\n' "$B" "$R" "$NS" "${HPA:-none}" "$ROUTE" "${APPS_PRESENT[*]:-latency-api}"
 
 for (( i = START; i <= LAST_STEP; i++ )); do
   "step$i"

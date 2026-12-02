@@ -24,6 +24,9 @@ import org.springframework.web.server.ResponseStatusException;
  *
  * <p>Defaults (20ms + 1ms per rps): 50 rps/pod ~ 70ms, 100 rps/pod ~ 120ms,
  * 180 rps/pod ~ 200ms (the default HPA target).
+ *
+ * <p>{@code cpuWorkMs} adds real CPU-bound work to every request (a busy loop), so the pod's
+ * CPU usage tracks its load. The cpu-api deployment uses it for a standard CPU-based HPA.
  */
 @Component
 public class CapacitySimulator {
@@ -36,6 +39,10 @@ public class CapacitySimulator {
     private volatile int baseLatencyMs;
     private volatile double latencyPerRpsMs;
     private volatile int jitterMs;
+    private volatile double cpuWorkMs;
+
+    /** Keeps the JIT from optimising the CPU busy loop away. */
+    private static volatile double cpuSink;
 
     public CapacitySimulator(SimulationProperties props, MeterRegistry registry) {
         this.maxConcurrency = Math.max(1, props.maxConcurrency());
@@ -44,6 +51,7 @@ public class CapacitySimulator {
         this.baseLatencyMs = Math.max(0, props.baseLatencyMs());
         this.latencyPerRpsMs = Math.max(0, props.latencyPerRpsMs());
         this.jitterMs = Math.max(0, props.jitterMs());
+        this.cpuWorkMs = Math.max(0, props.cpuWorkMs());
 
         Gauge.builder("app.simulation.request.rate", rateEstimator, RequestRateEstimator::rate)
                 .description("Estimated requests/sec hitting this pod (drives simulated latency)")
@@ -76,6 +84,7 @@ public class CapacitySimulator {
         }
         try {
             simulateServiceTime();
+            burnCpu();
             return work.get();
         } finally {
             permits.release();
@@ -97,13 +106,30 @@ public class CapacitySimulator {
         }
     }
 
+    /** Busy-loops for cpuWorkMs of wall time, consuming CPU like real request processing. */
+    private void burnCpu() {
+        double ms = cpuWorkMs;
+        if (ms <= 0) {
+            return;
+        }
+        long end = System.nanoTime() + (long) (ms * 1_000_000);
+        double x = 0;
+        while (System.nanoTime() < end) {
+            for (int i = 0; i < 1000; i++) {
+                x += Math.sqrt(i + x);
+            }
+        }
+        cpuSink = x;
+    }
+
     public SimulationSettings current() {
-        return new SimulationSettings(baseLatencyMs, latencyPerRpsMs, jitterMs, maxConcurrency,
+        return new SimulationSettings(baseLatencyMs, latencyPerRpsMs, jitterMs, cpuWorkMs, maxConcurrency,
                 Math.round(rateEstimator.rate() * 10) / 10.0,
                 maxConcurrency - permits.availablePermits(), queued.get());
     }
 
-    public synchronized void update(Integer newBaseLatencyMs, Double newLatencyPerRpsMs, Integer newJitterMs) {
+    public synchronized void update(Integer newBaseLatencyMs, Double newLatencyPerRpsMs, Integer newJitterMs,
+                                    Double newCpuWorkMs) {
         if (newBaseLatencyMs != null) {
             baseLatencyMs = Math.max(0, newBaseLatencyMs);
         }
@@ -113,9 +139,12 @@ public class CapacitySimulator {
         if (newJitterMs != null) {
             jitterMs = Math.max(0, newJitterMs);
         }
+        if (newCpuWorkMs != null) {
+            cpuWorkMs = Math.max(0, newCpuWorkMs);
+        }
     }
 
-    public record SimulationSettings(int baseLatencyMs, double latencyPerRpsMs, int jitterMs,
+    public record SimulationSettings(int baseLatencyMs, double latencyPerRpsMs, int jitterMs, double cpuWorkMs,
                                      int maxConcurrency, double currentRequestRate,
                                      int busyWorkers, int queuedRequests) {
     }

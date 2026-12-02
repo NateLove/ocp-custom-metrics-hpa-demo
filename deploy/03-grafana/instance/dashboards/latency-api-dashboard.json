@@ -1,7 +1,7 @@
 {
   "uid": "latency-api-hpa",
   "title": "Latency API - Custom Metric HPA",
-  "description": "Spring Boot latency-api: custom response-time metric, HPA behaviour, and JVM metrics.",
+  "description": "Three Spring Boot apps, three autoscaling signals: latency-api (KEDA, response time), concurrency-api (KEDA, requests in progress), cpu-api (standard HPA, CPU). Top row compares them; the rest follows the App selector.",
   "tags": [
     "openshift",
     "hpa",
@@ -47,14 +47,38 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(kube_deployment_status_replicas{deployment=\"latency-api\"}, namespace)",
+          "query": "label_values(kube_deployment_status_replicas{deployment=~\"latency-api|concurrency-api|cpu-api\"}, namespace)",
           "refId": "ns"
         },
-        "definition": "label_values(kube_deployment_status_replicas{deployment=\"latency-api\"}, namespace)",
+        "definition": "label_values(kube_deployment_status_replicas{deployment=~\"latency-api|concurrency-api|cpu-api\"}, namespace)",
         "current": {
           "selected": true,
           "text": "hpa-demo",
           "value": "hpa-demo"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "hide": 0
+      },
+      {
+        "name": "app",
+        "label": "App",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(kube_deployment_status_replicas{namespace=\"$namespace\", deployment=~\"latency-api|concurrency-api|cpu-api\"}, deployment)",
+          "refId": "app"
+        },
+        "definition": "label_values(kube_deployment_status_replicas{namespace=\"$namespace\", deployment=~\"latency-api|concurrency-api|cpu-api\"}, deployment)",
+        "current": {
+          "selected": true,
+          "text": "latency-api",
+          "value": "latency-api"
         },
         "refresh": 2,
         "sort": 1,
@@ -71,10 +95,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(kube_pod_info{namespace=\"$namespace\", pod=~\"latency-api-.*\"}, pod)",
+          "query": "label_values(kube_pod_info{namespace=\"$namespace\", pod=~\"$app-.*\"}, pod)",
           "refId": "pod"
         },
-        "definition": "label_values(kube_pod_info{namespace=\"$namespace\", pod=~\"latency-api-.*\"}, pod)",
+        "definition": "label_values(kube_pod_info{namespace=\"$namespace\", pod=~\"$app-.*\"}, pod)",
         "current": {
           "selected": true,
           "text": "All",
@@ -89,7 +113,7 @@
       },
       {
         "name": "target_ms",
-        "label": "HPA target (ms)",
+        "label": "Latency target (ms)",
         "type": "textbox",
         "query": "200",
         "current": {
@@ -122,7 +146,7 @@
         },
         "enable": true,
         "iconColor": "purple",
-        "expr": "changes(kube_deployment_status_replicas{namespace=\"$namespace\", deployment=\"latency-api\"}[1m]) > 0",
+        "expr": "changes(kube_deployment_status_replicas{namespace=\"$namespace\", deployment=\"$app\"}[1m]) > 0",
         "step": "30s",
         "titleFormat": "Replica count changed",
         "textFormat": ""
@@ -133,7 +157,7 @@
     {
       "id": 1,
       "type": "row",
-      "title": "Autoscaling overview",
+      "title": "Compare apps: three autoscaling signals",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -145,6 +169,528 @@
     },
     {
       "id": 2,
+      "type": "timeseries",
+      "title": "Ready replicas per app",
+      "description": "Same load on all three apps; each scales on a different signal.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (deployment) (kube_deployment_status_replicas_ready{namespace=\"$namespace\", deployment=~\"latency-api|concurrency-api|cpu-api\"})",
+          "legendFormat": "{{deployment}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Avg response time per app",
+      "description": "latency-api scales on this. concurrency-api stays near 100 ms whatever the load, so a latency HPA would never scale it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "1000 * sum by (service) (rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=~\"latency-api|concurrency-api|cpu-api\"}[1m])) / clamp_min(sum by (service) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=~\"latency-api|concurrency-api|cpu-api\"}[1m])), 0.001)",
+          "legendFormat": "{{service}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "vector($target_ms)",
+          "legendFormat": "latency-api target",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "latency-api target"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Request rate per app",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (service) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=~\"latency-api|concurrency-api|cpu-api\"}[1m]))",
+          "legendFormat": "{{service}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Requests in progress per pod",
+      "description": "Little's law: time spent per second = average requests in progress. concurrency-api scales on the total divided by pods (KEDA AverageValue).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (service) (rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=~\"latency-api|concurrency-api|cpu-api\"}[1m])) / on (service) group_left() label_replace(sum by (deployment) (kube_deployment_status_replicas_ready{namespace=\"$namespace\", deployment=~\"latency-api|concurrency-api|cpu-api\"}), \"service\", \"$1\", \"deployment\", \"(.*)\")",
+          "legendFormat": "{{service}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "vector(10)",
+          "legendFormat": "concurrency-api target",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "concurrency-api target"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "CPU, % of request",
+      "description": "CPU used as a percentage of the pods' CPU requests, the same measure a CPU HPA uses. cpu-api scales on this.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "100 * sum by (container) (rate(container_cpu_usage_seconds_total{namespace=\"$namespace\", container=~\"latency-api|concurrency-api|cpu-api\"}[1m])) / sum by (container) (kube_pod_container_resource_requests{namespace=\"$namespace\", resource=\"cpu\", container=~\"latency-api|concurrency-api|cpu-api\"})",
+          "legendFormat": "{{container}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "vector(70)",
+          "legendFormat": "cpu-api target",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cpu-api target"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "HPA desired replicas",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"$namespace\"})",
+          "legendFormat": "{{horizontalpodautoscaler}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Selected app ($app): autoscaling overview",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 9,
       "type": "stat",
       "title": "Ready replicas",
       "description": "",
@@ -154,7 +700,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 1,
+        "y": 18,
         "w": 4,
         "h": 4
       },
@@ -164,7 +710,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(kube_deployment_status_replicas_ready{namespace=\"$namespace\", deployment=\"latency-api\"})",
+          "expr": "sum(kube_deployment_status_replicas_ready{namespace=\"$namespace\", deployment=\"$app\"})",
           "legendFormat": "ready",
           "refId": "A",
           "range": true,
@@ -205,7 +751,7 @@
       }
     },
     {
-      "id": 3,
+      "id": 10,
       "type": "stat",
       "title": "HPA desired replicas",
       "description": "",
@@ -215,7 +761,7 @@
       },
       "gridPos": {
         "x": 4,
-        "y": 1,
+        "y": 18,
         "w": 4,
         "h": 4
       },
@@ -225,7 +771,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"$namespace\", horizontalpodautoscaler=~\".*latency-api.*\"})",
+          "expr": "max(kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"$namespace\", horizontalpodautoscaler=~\".*$app\"})",
           "legendFormat": "desired",
           "refId": "A",
           "range": true,
@@ -266,7 +812,7 @@
       }
     },
     {
-      "id": 4,
+      "id": 11,
       "type": "stat",
       "title": "Avg response time (HPA metric)",
       "description": "Custom metric the HPA scales on: request-weighted average of app_api_response_time_seconds over 1m.",
@@ -276,7 +822,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 1,
+        "y": 18,
         "w": 4,
         "h": 4
       },
@@ -286,7 +832,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * sum(rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])), 0.001)",
+          "expr": "1000 * sum(rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])), 0.001)",
           "legendFormat": "avg",
           "refId": "A",
           "range": true,
@@ -332,7 +878,7 @@
       }
     },
     {
-      "id": 5,
+      "id": 12,
       "type": "stat",
       "title": "p95 response time",
       "description": "",
@@ -342,7 +888,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 1,
+        "y": 18,
         "w": 4,
         "h": 4
       },
@@ -352,7 +898,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])))",
+          "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])))",
           "legendFormat": "p95",
           "refId": "A",
           "range": true,
@@ -402,7 +948,7 @@
       }
     },
     {
-      "id": 6,
+      "id": 13,
       "type": "stat",
       "title": "Request rate",
       "description": "",
@@ -412,7 +958,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 1,
+        "y": 18,
         "w": 4,
         "h": 4
       },
@@ -422,7 +968,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m]))",
+          "expr": "sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m]))",
           "legendFormat": "req/s",
           "refId": "A",
           "range": true,
@@ -464,7 +1010,7 @@
       }
     },
     {
-      "id": 7,
+      "id": 14,
       "type": "stat",
       "title": "Error rate (5xx)",
       "description": "",
@@ -474,7 +1020,7 @@
       },
       "gridPos": {
         "x": 20,
-        "y": 1,
+        "y": 18,
         "w": 4,
         "h": 4
       },
@@ -484,7 +1030,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "100 * sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\", status=~\"5..\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])), 0.001)",
+          "expr": "100 * sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\", status=~\"5..\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])), 0.001)",
           "legendFormat": "5xx %",
           "refId": "A",
           "range": true,
@@ -534,7 +1080,7 @@
       }
     },
     {
-      "id": 8,
+      "id": 15,
       "type": "timeseries",
       "title": "Avg response time (custom metric) vs HPA target",
       "description": "Average response time per pod and overall. The HPA aims to keep the overall value at the target.",
@@ -544,7 +1090,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 5,
+        "y": 22,
         "w": 12,
         "h": 9
       },
@@ -554,7 +1100,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * sum(rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])), 0.001)",
+          "expr": "1000 * sum(rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])), 0.001)",
           "legendFormat": "all pods (HPA input)",
           "refId": "A",
           "range": true,
@@ -565,7 +1111,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * sum by (pod) (rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])) / clamp_min(sum by (pod) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])), 0.001)",
+          "expr": "1000 * sum by (pod) (rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])) / clamp_min(sum by (pod) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])), 0.001)",
           "legendFormat": "{{pod}}",
           "refId": "B",
           "range": true,
@@ -669,17 +1215,17 @@
       }
     },
     {
-      "id": 9,
+      "id": 16,
       "type": "timeseries",
       "title": "Replicas: ready vs HPA desired vs max",
-      "description": "kube-state-metrics series for the Deployment and HPA (KEDA's HPA is named keda-hpa-latency-api).",
+      "description": "kube-state-metrics series for the selected app's Deployment and HPA (KEDA's HPAs are keda-hpa-<app>; cpu-api's is cpu-api).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 12,
-        "y": 5,
+        "y": 22,
         "w": 12,
         "h": 9
       },
@@ -689,7 +1235,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(kube_deployment_status_replicas_ready{namespace=\"$namespace\", deployment=\"latency-api\"})",
+          "expr": "sum(kube_deployment_status_replicas_ready{namespace=\"$namespace\", deployment=\"$app\"})",
           "legendFormat": "ready",
           "refId": "A",
           "range": true,
@@ -700,7 +1246,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"$namespace\", horizontalpodautoscaler=~\".*latency-api.*\"})",
+          "expr": "max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"$namespace\", horizontalpodautoscaler=~\".*$app\"})",
           "legendFormat": "desired ({{horizontalpodautoscaler}})",
           "refId": "B",
           "range": true,
@@ -711,7 +1257,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_max_replicas{namespace=\"$namespace\", horizontalpodautoscaler=~\".*latency-api.*\"})",
+          "expr": "max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_max_replicas{namespace=\"$namespace\", horizontalpodautoscaler=~\".*$app\"})",
           "legendFormat": "max",
           "refId": "C",
           "range": true,
@@ -722,7 +1268,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_min_replicas{namespace=\"$namespace\", horizontalpodautoscaler=~\".*latency-api.*\"})",
+          "expr": "max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_min_replicas{namespace=\"$namespace\", horizontalpodautoscaler=~\".*$app\"})",
           "legendFormat": "min",
           "refId": "D",
           "range": true,
@@ -846,20 +1392,20 @@
       }
     },
     {
-      "id": 10,
+      "id": 17,
       "type": "row",
       "title": "Custom metric: app_api_response_time_seconds",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 14,
+        "y": 31,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 11,
+      "id": 18,
       "type": "timeseries",
       "title": "Response time percentiles",
       "description": "Estimated from the timer's SLO histogram buckets (25ms..10s).",
@@ -869,7 +1415,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 15,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -879,7 +1425,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * histogram_quantile(0.5, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])))",
+          "expr": "1000 * histogram_quantile(0.5, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])))",
           "legendFormat": "p50",
           "refId": "A",
           "range": true,
@@ -890,7 +1436,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])))",
+          "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])))",
           "legendFormat": "p95",
           "refId": "B",
           "range": true,
@@ -901,7 +1447,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * histogram_quantile(0.99, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])))",
+          "expr": "1000 * histogram_quantile(0.99, sum by (le) (rate(app_api_response_time_seconds_bucket{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])))",
           "legendFormat": "p99",
           "refId": "C",
           "range": true,
@@ -912,7 +1458,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * sum(rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])), 0.001)",
+          "expr": "1000 * sum(rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])), 0.001)",
           "legendFormat": "mean",
           "refId": "D",
           "range": true,
@@ -956,7 +1502,7 @@
       }
     },
     {
-      "id": 12,
+      "id": 19,
       "type": "timeseries",
       "title": "Request rate per pod",
       "description": "Stacked: the total is the incoming request rate. Watch it spread across new pods as the HPA scales out.",
@@ -966,7 +1512,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 15,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -976,7 +1522,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m]))",
+          "expr": "sum by (pod) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m]))",
           "legendFormat": "{{pod}}",
           "refId": "A",
           "range": true,
@@ -1020,7 +1566,7 @@
       }
     },
     {
-      "id": 13,
+      "id": 20,
       "type": "timeseries",
       "title": "Request rate by endpoint and status",
       "description": "",
@@ -1030,7 +1576,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 23,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -1040,7 +1586,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (method, uri, status) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m]))",
+          "expr": "sum by (method, uri, status) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m]))",
           "legendFormat": "{{method}} {{uri}} {{status}}",
           "refId": "A",
           "range": true,
@@ -1084,7 +1630,7 @@
       }
     },
     {
-      "id": 14,
+      "id": 21,
       "type": "timeseries",
       "title": "Avg response time by endpoint",
       "description": "",
@@ -1094,7 +1640,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 23,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -1104,7 +1650,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * sum by (method, uri) (rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])) / clamp_min(sum by (method, uri) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])), 0.001)",
+          "expr": "1000 * sum by (method, uri) (rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])) / clamp_min(sum by (method, uri) (rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])), 0.001)",
           "legendFormat": "{{method}} {{uri}}",
           "refId": "A",
           "range": true,
@@ -1148,7 +1694,7 @@
       }
     },
     {
-      "id": 15,
+      "id": 22,
       "type": "timeseries",
       "title": "In-flight & queued requests per pod",
       "description": "",
@@ -1158,7 +1704,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 31,
+        "y": 48,
         "w": 8,
         "h": 8
       },
@@ -1168,7 +1714,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (app_api_inflight_requests{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"})",
+          "expr": "sum by (pod) (app_api_inflight_requests{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"})",
           "legendFormat": "in-flight {{pod}}",
           "refId": "A",
           "range": true,
@@ -1179,7 +1725,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (app_simulation_queue_depth{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"})",
+          "expr": "sum by (pod) (app_simulation_queue_depth{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"})",
           "legendFormat": "queued {{pod}}",
           "refId": "B",
           "range": true,
@@ -1223,7 +1769,7 @@
       }
     },
     {
-      "id": 16,
+      "id": 23,
       "type": "timeseries",
       "title": "Simulated load per pod (req/s seen by app)",
       "description": "The app's own 5s rate estimate that drives simulated latency (latency = base + perRps * rate).",
@@ -1233,7 +1779,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 31,
+        "y": 48,
         "w": 8,
         "h": 8
       },
@@ -1243,7 +1789,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (app_simulation_request_rate{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"})",
+          "expr": "sum by (pod) (app_simulation_request_rate{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"})",
           "legendFormat": "{{pod}}",
           "refId": "A",
           "range": true,
@@ -1287,7 +1833,7 @@
       }
     },
     {
-      "id": 17,
+      "id": 24,
       "type": "timeseries",
       "title": "Built-in http.server.requests (for comparison)",
       "description": "Spring Boot's built-in timer vs the custom filter-based timer - they should track closely.",
@@ -1297,7 +1843,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 31,
+        "y": 48,
         "w": 8,
         "h": 8
       },
@@ -1307,7 +1853,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * sum(rate(http_server_requests_seconds_sum{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\", uri=~\"/api/products.*\"}[1m])) / clamp_min(sum(rate(http_server_requests_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\", uri=~\"/api/products.*\"}[1m])), 0.001)",
+          "expr": "1000 * sum(rate(http_server_requests_seconds_sum{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\", uri=~\"/api/products.*\"}[1m])) / clamp_min(sum(rate(http_server_requests_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\", uri=~\"/api/products.*\"}[1m])), 0.001)",
           "legendFormat": "Spring MVC avg",
           "refId": "A",
           "range": true,
@@ -1318,7 +1864,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1000 * sum(rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m])), 0.001)",
+          "expr": "1000 * sum(rate(app_api_response_time_seconds_sum{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])) / clamp_min(sum(rate(app_api_response_time_seconds_count{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m])), 0.001)",
           "legendFormat": "custom metric avg",
           "refId": "B",
           "range": true,
@@ -1362,20 +1908,20 @@
       }
     },
     {
-      "id": 18,
+      "id": 25,
       "type": "row",
       "title": "JVM & container",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 39,
+        "y": 56,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 19,
+      "id": 26,
       "type": "timeseries",
       "title": "Container CPU per pod",
       "description": "",
@@ -1385,7 +1931,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 57,
         "w": 8,
         "h": 8
       },
@@ -1395,7 +1941,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"$namespace\", container=\"latency-api\", pod=~\"$pod\"}[1m]))",
+          "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"$namespace\", container=\"$app\", pod=~\"$pod\"}[1m]))",
           "legendFormat": "{{pod}}",
           "refId": "A",
           "range": true,
@@ -1439,7 +1985,7 @@
       }
     },
     {
-      "id": 20,
+      "id": 27,
       "type": "timeseries",
       "title": "JVM heap used per pod",
       "description": "",
@@ -1449,7 +1995,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 40,
+        "y": 57,
         "w": 8,
         "h": 8
       },
@@ -1459,7 +2005,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (jvm_memory_used_bytes{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\", area=\"heap\"})",
+          "expr": "sum by (pod) (jvm_memory_used_bytes{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\", area=\"heap\"})",
           "legendFormat": "used {{pod}}",
           "refId": "A",
           "range": true,
@@ -1470,7 +2016,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (jvm_memory_max_bytes{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\", area=\"heap\"})",
+          "expr": "sum by (pod) (jvm_memory_max_bytes{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\", area=\"heap\"})",
           "legendFormat": "max {{pod}}",
           "refId": "B",
           "range": true,
@@ -1514,7 +2060,7 @@
       }
     },
     {
-      "id": 21,
+      "id": 28,
       "type": "timeseries",
       "title": "GC pause time per pod",
       "description": "Seconds of GC pause per second.",
@@ -1524,7 +2070,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 40,
+        "y": 57,
         "w": 8,
         "h": 8
       },
@@ -1534,7 +2080,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (rate(jvm_gc_pause_seconds_sum{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"}[1m]))",
+          "expr": "sum by (pod) (rate(jvm_gc_pause_seconds_sum{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"}[1m]))",
           "legendFormat": "{{pod}}",
           "refId": "A",
           "range": true,
@@ -1578,7 +2124,7 @@
       }
     },
     {
-      "id": 22,
+      "id": 29,
       "type": "timeseries",
       "title": "Live threads per pod",
       "description": "",
@@ -1588,7 +2134,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 48,
+        "y": 65,
         "w": 8,
         "h": 7
       },
@@ -1598,7 +2144,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (jvm_threads_live_threads{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"})",
+          "expr": "sum by (pod) (jvm_threads_live_threads{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"})",
           "legendFormat": "{{pod}}",
           "refId": "A",
           "range": true,
@@ -1642,7 +2188,7 @@
       }
     },
     {
-      "id": 23,
+      "id": 30,
       "type": "timeseries",
       "title": "Process CPU usage (JVM view)",
       "description": "",
@@ -1652,7 +2198,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 48,
+        "y": 65,
         "w": 8,
         "h": 7
       },
@@ -1662,7 +2208,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (pod) (process_cpu_usage{namespace=\"$namespace\", service=\"latency-api\", pod=~\"$pod\"})",
+          "expr": "max by (pod) (process_cpu_usage{namespace=\"$namespace\", service=\"$app\", pod=~\"$pod\"})",
           "legendFormat": "{{pod}}",
           "refId": "A",
           "range": true,
@@ -1706,7 +2252,7 @@
       }
     },
     {
-      "id": 24,
+      "id": 31,
       "type": "timeseries",
       "title": "Container memory working set",
       "description": "",
@@ -1716,7 +2262,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 48,
+        "y": 65,
         "w": 8,
         "h": 7
       },
@@ -1726,7 +2272,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"$namespace\", container=\"latency-api\", pod=~\"$pod\"})",
+          "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"$namespace\", container=\"$app\", pod=~\"$pod\"})",
           "legendFormat": "{{pod}}",
           "refId": "A",
           "range": true,

@@ -11,6 +11,9 @@ resources:
   - service.yaml
   - route.yaml
   - servicemonitor.yaml
+  # Comparison apps: same image, different scaling signals
+  - concurrency-api.yaml
+  - cpu-api.yaml
 
 # Using an external registry (quay.io etc.) instead of the in-cluster build?
 # Uncomment and set your image, then you can skip the BuildConfig step.

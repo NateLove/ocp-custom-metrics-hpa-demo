@@ -1,0 +1,6 @@
+# Standard CPU-based HPA for cpu-api (the comparison baseline). Needs nothing
+# beyond the app itself: OpenShift serves pod CPU through metrics.k8s.io.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - hpa.yaml

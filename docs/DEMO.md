@@ -36,7 +36,7 @@ The demo script's load test is shorter than the README's (2-minute steps, 3-minu
 | Check | How |
 |---|---|
 | Logged in with `cluster-monitoring-view` or cluster-admin | `oc whoami`; the script reads Thanos with your token |
-| App running at 1 replica, latest build | `oc -n hpa-demo get deploy latency-api` (the HPA settles back to 1 after a previous run) |
+| Apps running at 1 replica, latest build | `oc -n hpa-demo get deploy` (the HPAs settle back to 1 after a previous run). For the comparison, `concurrency-api` and `cpu-api` are deployed too (README Step 2c) |
 | Autoscaler ready | `oc -n hpa-demo get scaledobject latency-api` shows `READY=True`, or the HPA has a current value |
 | No leftover load test | `oc -n hpa-demo-loadtest get job` is empty |
 | Metric pipeline healthy | `./scripts/verify-metrics.sh` |
@@ -69,11 +69,11 @@ Use a large terminal font; the watch lines are about 110 characters wide.
 | 0:09 | 5 · Gauges | Terminal | Gauges are read live at scrape time from an `AtomicInteger` or a function. |
 | 0:10 | 6 · What Spring Boot publishes | Terminal | The same Timer three ways: `/actuator/metrics` JSON, Prometheus text, next to Boot's built-in `http.server.requests`. |
 | | **Part 2 · OpenShift** | | |
-| 0:12 | 7 · What's deployed | Terminal | The namespace holds a Deployment, a ServiceMonitor pointing at `/actuator/prometheus`, and a ScaledObject. The platform does the rest. |
+| 0:12 | 7 · What's deployed | Terminal | The namespace holds a Deployment, a ServiceMonitor pointing at `/actuator/prometheus`, and a ScaledObject. The platform does the rest. With the comparison apps: three Deployments from one image. |
 | 0:14 | 8 · Collected by OpenShift monitoring | Terminal, then **Observe → Metrics** | The exact query the autoscaler runs, answered by Thanos. |
-| 0:16 | 9 · The autoscaler | ScaledObject tab, then HPA tab | KEDA turns the query into a standard HPA. `metricType: Value` because latency is an average. |
+| 0:16 | 9 · The autoscaler | ScaledObject tab, then HPA tab | KEDA turns the query into a standard HPA. `metricType: Value` because latency is an average. Then the other two: concurrency (`AverageValue`, a total split across pods) and plain CPU. |
 | 0:18 | 10 · Optional: slow pod without load | Terminal + dashboard | Change one pod's latency at runtime and the HPA adds a pod. Skip it if short on time. |
-| 0:19 | 11 · Load test: scale out | **Dashboard**, terminal watch beside it | Latency crosses 200 ms, desired replicas jump, new pods absorb the load, latency comes back. |
+| 0:19 | 11 · Load test: scale out | **Dashboard** (Compare apps row), terminal watch beside it | Same load on every app; each scales on its own signal, at a different moment, to a different pod count. |
 | 0:32 | 12 · Scale in | Dashboard | Scale-in is deliberately slower: a 2-minute window, then at most half the pods every 30 s. |
 | 0:36 | 13 · Dashboards | Dashboard | Walk the panels while scale-in finishes. |
 | 0:38 | 14 · Wrap-up | Terminal | Recap both halves; k6 errors stayed near zero; no custom code in the autoscaling path. |
@@ -261,6 +261,10 @@ that this is all Prometheus needs.
 > Prometheus, no autoscaler code. The ServiceMonitor is the whole contract with monitoring: scrape
 > port `http`, path `/actuator/prometheus`, every 15 seconds.
 >
+> **With the comparison apps, also say:** the same image runs three times. latency-api scales on
+> response time, concurrency-api on requests in progress, cpu-api on CPU with a standard HPA. All
+> three will get exactly the same load, so any difference comes from the scaling signal.
+>
 > **Expect:** in **Observe → Targets**, one target per pod, all **Up**. Prometheus scrapes each
 > pod directly, not through the Service, so every pod is counted.
 >
@@ -329,6 +333,30 @@ oc -n $NS describe scaledobject latency-api | sed -n '/Triggers:/,/Events:/p'
 oc -n $NS describe hpa keda-hpa-latency-api | sed -n '/^Metrics:/,/^Events:/p'
 ```
 
+**With the comparison apps:**
+
+> **Say:** concurrency-api has its own ScaledObject. Its query is `sum(rate(..._sum[1m]))`: total
+> time spent serving per second. By Little's law that's the average number of requests in
+> progress, with no new metric needed. It uses `metricType: AverageValue`, so the HPA divides the
+> total by the number of pods and aims for 10 each: `desired = ceil(total ÷ 10)`, proportional to
+> load by construction.
+>
+> cpu-api has no ScaledObject at all: a plain `autoscaling/v2` HPA on CPU, 70% of each pod's CPU
+> *request*. It reads CPU from the resource metrics API OpenShift already serves.
+>
+> **If asked "why does concurrency-api need scaling if its latency is flat?":** that's the point.
+> It answers in ~100 ms however busy it is, so a latency HPA would never scale it, yet it needs
+> more pods as load grows. Many real services behave like that until they suddenly fall over.
+
+```bash
+oc -n $NS get scaledobject,hpa
+oc -n $NS get scaledobject concurrency-api -o yaml | sed -n '/triggers:/,$p'
+oc -n $NS describe hpa cpu-api | sed -n '/^Metrics:/,/^Events:/p'
+```
+
+In the console, all three appear under **Workloads → HorizontalPodAutoscalers**:
+`keda-hpa-latency-api`, `keda-hpa-concurrency-api` and `cpu-api`.
+
 **10 · Optional: slow pod without load** (only with exactly 1 pod running)
 
 > **Say:** We can trigger a scale-out without any load test. This sets the one running pod's base
@@ -365,6 +393,17 @@ kill %2 %1                      # stop the traffic loop and the port-forward
 > `rate()` window, a 15 s HPA sync, and 20–40 s for a JVM to become ready, so 1–2 minutes from a
 > load step to recovery.
 >
+> **With the comparison apps:** the test loads every deployed app with the same profile, each as
+> its own k6 scenario. Watch the **Compare apps** row:
+> - concurrency-api usually scales **first**: 10 requests in progress per pod is reached at about
+>   100 req/s, and it ends highest, at about 6 pods at 600 req/s, with its latency flat throughout;
+> - latency-api scales only once latency actually crosses 200 ms, settling at about 4 pods;
+> - cpu-api tracks CPU, settling at about 5–7 pods, depending on how fast the nodes' CPUs are.
+>
+> **If asked "which is right?":** all three, for different services. Concurrency is the best
+> general signal for request/response APIs; CPU for CPU-bound work; latency as an SLO check or a
+> secondary trigger. A ScaledObject can combine triggers and the HPA takes the highest.
+>
 > **Expect:** at 600 req/s it settles at about **4 pods** and roughly 170 ms. That's inside the
 > 10% band: `ceil(4 × 170 ÷ 200) = 4`, so it holds.
 >
@@ -382,7 +421,9 @@ Use two terminals, with the dashboard open beside them.
 # Terminal A: start the load test and stream k6's progress (about 15 minutes)
 PEAK_RPS=600 STEP_DURATION=2m HOLD_DURATION=3m COOLDOWN=4m ./loadtest/run-in-cluster.sh
 
-# Terminal B: watch the autoscaler
+# All deployed apps are loaded; to limit it: APPS="latency-api cpu-api" ./loadtest/run-in-cluster.sh
+
+# Terminal B: watch the autoscalers (one row per HPA)
 oc -n hpa-demo get hpa -w
 # or the fuller view, refreshing every 5 s
 ./loadtest/watch-hpa.sh
@@ -405,7 +446,11 @@ oc -n $NS get events --field-selector reason=SuccessfulRescale --sort-by=.lastTi
 
 **13 · Dashboards**
 
-> **Say:** Walk the panels in this order:
+> **Say:** With the comparison apps, start with the **Compare apps** row at the top: ready replicas,
+> latency, requests in progress per pod and CPU for all three, each with its own dashed target
+> line. Then pick an app in the **App** selector for the detail rows below.
+>
+> Then walk the panels in this order:
 > - the HPA input line crossing the dashed 200 ms target, then returning;
 > - desired replicas stepping up and back down;
 > - request rate per pod fanning out as pods arrive;
@@ -477,8 +522,22 @@ HH:MM:SS  pods ready=2  desired=2  │ HPA sees   165.7 ms (target 200) │ Than
   fan out as pods arrive, and *Container CPU* stay modest. The latency comes from the simulation
   model, not from CPU throttling.
 
+**Step 11 with the comparison apps.** The script's watch prints one line per app, each with its
+own metric against its own target:
+
+```
+HH:MM:SS
+  latency-api      pods ready=4  desired=4  │ avg latency ms    171.3  (target 200)
+  concurrency-api  pods ready=6  desired=6  │ in progress/pod     9.8  (target 10)
+  cpu-api          pods ready=5  desired=6  │ CPU % of request      74  (target 70)
+```
+
+Point out that every app sits close to its own target, at a different pod count, under exactly
+the same load.
+
 **Step 12, the scale-in.** Nothing happens for two minutes after the load drops; that's the
-stabilization window doing its job. Then replicas halve every 30 seconds at most.
+stabilization window doing its job. Then replicas halve every 30 seconds at most. All three
+HPAs share this policy, so they scale in together.
 
 ## If something goes wrong
 
@@ -491,6 +550,8 @@ stabilization window doing its job. Then replicas halve every 30 seconds at most
 | Replicas don't drop after the test | Still inside the 2-minute window, or the k6 cool-down is still sending traffic | Keep talking through the dashboards; it resolves on its own |
 | k6 reports `dropped_iterations` | Not enough virtual users at the peak | Harmless for the demo; raise `MAX_VUS` for the next run |
 | Load doesn't spread to new pods | Long-lived connections | The app closes each connection after 50 requests; confirm the latest build is deployed |
+| cpu-api never scales | Image built before the CPU work mode | `curl -sk https://$(oc -n hpa-demo get route cpu-api -o jsonpath='{.spec.host}')/api/admin/simulation` should show `cpuWorkMs: 3.0`; if not, rebuild after the demo |
+| cpu-api jumps up right after a restart | JVM start-up CPU | Expected; it settles after the 2-minute scale-down window |
 
 To abort the load test: `oc -n hpa-demo-loadtest delete job k6-hpa-ramp`.
 
@@ -498,8 +559,8 @@ To abort the load test: `oc -n hpa-demo-loadtest delete job k6-hpa-ramp`.
 
 ```bash
 oc -n hpa-demo-loadtest delete job k6-hpa-ramp --ignore-not-found
-oc -n hpa-demo rollout restart deploy/latency-api   # resets simulation settings and counters
-oc -n hpa-demo get hpa -w                           # wait for 1 replica
+oc -n hpa-demo rollout restart deploy                # all apps: resets simulation settings and counters
+oc -n hpa-demo get hpa -w                           # wait for 1 replica each
 ```
 
 Step 10 resets the slow pod itself. If you interrupted it, the rollout restart above clears it.

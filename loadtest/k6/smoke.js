@@ -1,12 +1,15 @@
 // Quick sanity check: 30s at a low rate. Confirms routing works and the
 // custom metric starts flowing before you run the full ramp.
 //   k6 run -e BASE_URL=https://... loadtest/k6/smoke.js
+//   k6 run -e TARGETS=https://a...,https://b... loadtest/k6/smoke.js
 import http from 'k6/http';
 import { check } from 'k6';
 
-const BASE_URL = (__ENV.BASE_URL || '').replace(/\/$/, '');
-if (!BASE_URL) {
-  throw new Error('BASE_URL is required');
+// TARGETS (comma-separated) or BASE_URL; every target gets each iteration's request
+const TARGETS = (__ENV.TARGETS || __ENV.BASE_URL || '')
+  .split(',').map((t) => t.trim().replace(/\/$/, '')).filter((t) => t);
+if (TARGETS.length === 0) {
+  throw new Error('Set TARGETS or BASE_URL');
 }
 
 export const options = {
@@ -18,6 +21,8 @@ export const options = {
 };
 
 export default function () {
-  const res = http.get(`${BASE_URL}/api/products/${1 + Math.floor(Math.random() * 25)}`);
-  check(res, { 'status 200': (r) => r.status === 200 });
+  for (const base of TARGETS) {
+    const res = http.get(`${base}/api/products/${1 + Math.floor(Math.random() * 25)}`);
+    check(res, { 'status 200': (r) => r.status === 200 });
+  }
 }

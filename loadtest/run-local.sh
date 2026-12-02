@@ -13,13 +13,22 @@ cd "$(dirname "$0")"
 SCRIPT="hpa-ramp.js"
 [[ "${1:-}" == "smoke" ]] && SCRIPT="smoke.js"
 
-if [[ -z "${BASE_URL:-}" ]]; then
-  HOST=$(oc -n hpa-demo get route latency-api -o jsonpath='{.spec.host}')
-  BASE_URL="https://${HOST}"
+# Targets: TARGETS (comma-separated URLs), else BASE_URL, else the Routes of APPS
+# (default: latency-api only; APPS="latency-api concurrency-api cpu-api" for all three).
+if [[ -z "${TARGETS:-}" ]]; then
+  if [[ -n "${BASE_URL:-}" ]]; then
+    TARGETS="$BASE_URL"
+  else
+    for a in ${APPS:-latency-api}; do
+      HOST=$(oc -n hpa-demo get route "$a" -o jsonpath='{.spec.host}' 2>/dev/null) || continue
+      [[ -n "$HOST" ]] && TARGETS="${TARGETS:+$TARGETS,}https://$HOST"
+    done
+  fi
 fi
-echo "Target: $BASE_URL  script: $SCRIPT  peak: ${PEAK_RPS:-600} req/s"
+[[ -z "${TARGETS:-}" ]] && { echo "No targets found" >&2; exit 1; }
+echo "Targets: $TARGETS  script: $SCRIPT  peak: ${PEAK_RPS:-600} req/s per target"
 
-K6_ENV=(-e "BASE_URL=$BASE_URL")
+K6_ENV=(-e "TARGETS=$TARGETS")
 for v in PEAK_RPS STEP_DURATION HOLD_DURATION COOLDOWN MAX_VUS NEW_CONNECTION_PER_ITERATION; do
   [[ -n "${!v:-}" ]] && K6_ENV+=(-e "$v=${!v}")
 done

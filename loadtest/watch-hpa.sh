@@ -13,10 +13,10 @@ while true; do
   oc -n "$NS" get hpa -o wide 2>/dev/null
   echo
   echo "== HPA current metric value =================================================="
-  oc -n "$NS" get hpa -o jsonpath='{range .items[*]}{.metadata.name}{": "}{range .status.currentMetrics[*]}{.type}{" "}{.pods.metric.name}{.external.metric.name}{" = "}{.pods.current.averageValue}{.external.current.value}{.external.current.averageValue}{"\n"}{end}{end}' 2>/dev/null
+  oc -n "$NS" get hpa -o jsonpath='{range .items[*]}{.metadata.name}{": "}{range .status.currentMetrics[*]}{.type}{" "}{.pods.metric.name}{.external.metric.name}{.resource.name}{" = "}{.pods.current.averageValue}{.external.current.value}{.external.current.averageValue}{.resource.current.averageUtilization}{"\n"}{end}{end}' 2>/dev/null
   echo
   echo "== Pods ====================================================================="
-  oc -n "$NS" get pods -l app=latency-api -o wide 2>/dev/null
+  oc -n "$NS" get pods -l 'app in (latency-api,concurrency-api,cpu-api)' -o wide 2>/dev/null
   echo
   echo "== Recent scaling events ===================================================="
   oc -n "$NS" get events --field-selector reason=SuccessfulRescale --sort-by=.lastTimestamp 2>/dev/null | tail -5

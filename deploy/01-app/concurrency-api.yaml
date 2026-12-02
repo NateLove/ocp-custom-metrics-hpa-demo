@@ -1,0 +1,141 @@
+# concurrency-api: autoscaled by KEDA on requests in progress (concurrency).
+# Same image as latency-api (one build), different simulation settings.
+# Fixed ~100 ms service time, no load-dependent slowdown: latency stays flat as load
+# grows, so a latency-based HPA would never scale it, but concurrency (= req/s x time per
+# request) rises with load. KEDA target: 10 concurrent requests per pod (~100 req/s per pod).
+# ScaledObject: deploy/02a-autoscaling-keda/scaledobject/scaledobject-concurrency.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: concurrency-api
+  labels:
+    app: concurrency-api
+    app.kubernetes.io/name: concurrency-api
+    app.kubernetes.io/part-of: hpa-demo
+  annotations:
+    image.openshift.io/triggers: >-
+      [{"from":{"kind":"ImageStreamTag","name":"latency-api:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"concurrency-api\")].image"}]
+spec:
+  # replicas omitted: the KEDA-generated HPA owns the replica count
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: concurrency-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: concurrency-api
+        app.kubernetes.io/name: concurrency-api
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: concurrency-api
+          image: image-registry.openshift-image-registry.svc:5000/hpa-demo/latency-api:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: SPRING_APPLICATION_NAME
+              value: concurrency-api
+            - name: DEMO_SIMULATION_BASE_LATENCY_MS
+              value: "100"
+            - name: DEMO_SIMULATION_LATENCY_PER_RPS_MS
+              value: "0"
+            - name: DEMO_SIMULATION_JITTER_MS
+              value: "10"
+            - name: DEMO_SIMULATION_MAX_CONCURRENCY
+              value: "256"
+          resources:
+            requests:
+              cpu: 200m
+              memory: 384Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: concurrency-api
+  labels:
+    app: concurrency-api
+spec:
+  selector:
+    app: concurrency-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: concurrency-api
+  labels:
+    app: concurrency-api
+  annotations:
+    haproxy.router.openshift.io/balance: roundrobin
+    haproxy.router.openshift.io/disable_cookies: "true"
+spec:
+  to:
+    kind: Service
+    name: concurrency-api
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: concurrency-api
+  labels:
+    app: concurrency-api
+spec:
+  selector:
+    matchLabels:
+      app: concurrency-api
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      scheme: http
+      interval: 15s
+      scrapeTimeout: 10s

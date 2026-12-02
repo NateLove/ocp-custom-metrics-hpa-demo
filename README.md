@@ -5,6 +5,17 @@ everything needed to make an OpenShift HPA scale on it, a dashboard to watch it 
 (**Grafana**, or **Perses** inside the OpenShift console), and a separate **k6 test bench**
 to drive load.
 
+For a real-world comparison, the same image also runs as two more apps, each scaling on a
+different signal under identical load:
+
+| App | Scales on | Autoscaler |
+|---|---|---|
+| `latency-api` | Average response time (200 ms target) | KEDA, `metricType: Value` |
+| `concurrency-api` | Requests in progress (10 per pod) | KEDA, `metricType: AverageValue` |
+| `cpu-api` | CPU utilisation (70% of request) | Standard HPA, no custom metrics |
+
+See [Step 2c](#step-2c-optional-comparison-apps-concurrency-and-cpu).
+
 ```mermaid
 flowchart LR
   k6[k6 test bench<br/>loadtest/] -->|HTTP load| app[latency-api pods<br/>/api/products]
@@ -38,11 +49,13 @@ deploy/
   01-app/                              Namespace, BuildConfig, ImageStream, Deployment, Service, Route, ServiceMonitor
   02a-autoscaling-keda/                Option A (Red Hat supported): Custom Metrics Autoscaler + ScaledObject
   02b-autoscaling-prometheus-adapter/  Option B (community): prometheus-adapter + plain autoscaling/v2 HPA
+  02c-cpu-hpa/                         Standard CPU HPA for the cpu-api comparison app
   03-grafana/                          Grafana Operator, Grafana instance, Thanos datasource, dashboard
   03-perses/                           Alternative: same dashboard as Perses in the OpenShift console (COO)
 loadtest/                              k6 scripts, in-cluster Job, run/watch helpers
 scripts/verify-metrics.sh              checks every hop of the metric pipeline
 scripts/demo.sh                        interactive live demo: Spring Boot side, then OpenShift (docs/DEMO.md)
+scripts/dashboards/                    generators for the Grafana and Perses dashboards
 ```
 
 ## The app
@@ -221,6 +234,48 @@ The adapter reads Thanos on `:9091` as a SA bound to `cluster-monitoring-view`. 
 serving certificate from the service-ca operator, and the `APIService` CA bundle is injected
 automatically. The rule in `adapter/configmap.yaml` also exposes `app_api_requests_per_second`
 if you want a second metric.
+
+### Step 2c (optional): comparison apps, concurrency and CPU
+
+Two more Deployments of the **same image** run next to `latency-api` in `hpa-demo`, so all three
+get identical load and you can compare how each autoscaling signal behaves.
+
+| | `latency-api` | `concurrency-api` | `cpu-api` |
+|---|---|---|---|
+| Scales on | Average response time | Requests in progress | CPU utilisation |
+| Autoscaler | KEDA ScaledObject | KEDA ScaledObject | `autoscaling/v2` HPA |
+| Metric | `rate(sum)/rate(count)` in ms | `sum(rate(..._sum[1m]))` | pod CPU from `metrics.k8s.io` |
+| Target | `200` (Value) | `10` per pod (AverageValue) | `70`% of the 500m request |
+| HPA formula | `ceil(pods × ms ÷ 200)` | `ceil(total ÷ 10)` | `ceil(pods × util% ÷ 70)` |
+| App behaviour | 20 ms + 1 ms per req/s per pod | constant ~100 ms | ~3 ms of real CPU per request |
+| Approx. pods at 600 req/s | ~4 | ~6 | ~5–7 |
+
+- **concurrency-api needs no new metric.** By Little's law, total time spent serving requests per
+  second equals the average number of requests in progress, so `sum(rate(app_api_response_time_seconds_sum[1m]))`
+  *is* the concurrency. Its latency stays flat at about 100 ms however busy it is, so a latency
+  HPA would never scale it, but concurrency rises with load.
+- **cpu-api needs no custom metric at all.** A plain HPA reads pod CPU from the resource metrics
+  API. Each request burns about 3 ms of real CPU (`demo.simulation.cpu-work-ms`), so CPU tracks load.
+  `averageUtilization` is a percentage of the CPU **request**, not the limit.
+- All three HPAs use the same min/max (1/10) and the same scale-up and scale-down policies.
+
+```bash
+# The CPU work mode is new app code: rebuild first if your image predates it
+oc -n hpa-demo start-build latency-api --from-dir=app --follow
+
+oc apply -k deploy/01-app                              # now includes concurrency-api and cpu-api
+oc -n hpa-demo rollout status deploy/concurrency-api
+oc -n hpa-demo rollout status deploy/cpu-api
+
+oc apply -k deploy/02a-autoscaling-keda/scaledobject   # adds the concurrency-api ScaledObject
+oc apply -k deploy/02c-cpu-hpa                         # the CPU HPA for cpu-api
+
+oc -n hpa-demo get scaledobject,hpa
+```
+
+`concurrency-api` uses KEDA, so it needs Option A's operator and TriggerAuthentication even if
+`latency-api` uses Option B. `./loadtest/run-in-cluster.sh` loads every app that's deployed, and
+the dashboards' **Compare apps** row shows all three side by side.
 
 ### Step 3: dashboards (Grafana, Perses, or both)
 
@@ -428,6 +483,10 @@ re-balances onto new pods, without exhausting the load generator's local ports.
 Load profile: baseline → 33% → 66% → 100% of `PEAK_RPS` (3 min each) → hold 5 min →
 drop to baseline → 5 min cooldown to watch scale-in. That's about 22 minutes.
 
+In-cluster, the test loads **every deployed app** (`latency-api`, plus `concurrency-api` and
+`cpu-api` if you added them), each as its own k6 scenario with the same profile. `PEAK_RPS` is
+per app. Choose apps with `APPS`, or pass URLs directly with `TARGETS`.
+
 ```bash
 # Terminal 1: watch the HPA
 ./loadtest/watch-hpa.sh
@@ -435,18 +494,21 @@ drop to baseline → 5 min cooldown to watch scale-in. That's about 22 minutes.
 # Terminal 2a: run in-cluster (recommended; hits the Service directly)
 ./loadtest/run-in-cluster.sh
 PEAK_RPS=900 HOLD_DURATION=8m ./loadtest/run-in-cluster.sh
+APPS="latency-api" ./loadtest/run-in-cluster.sh          # one app only
 
-# Terminal 2b: or from your laptop through the Route
+# Terminal 2b: or from your laptop through the Routes (latency-api unless APPS is set)
 ./loadtest/run-local.sh
-PEAK_RPS=300 ./loadtest/run-local.sh
+APPS="latency-api concurrency-api cpu-api" PEAK_RPS=300 ./loadtest/run-local.sh
 ```
 
-| `PEAK_RPS` | expected steady replicas (200 ms target) |
-|---|---|
-| 300 | ~2 |
-| 600 (default) | ~4 |
-| 900 | ~5–6 |
-| 1500 | ~9–10 (max 10) |
+| `PEAK_RPS` (per app) | latency-api | concurrency-api | cpu-api |
+|---|---|---|---|
+| 300 | ~2 | ~3 | ~3 |
+| 600 (default) | ~4 | ~6 | ~5–7 |
+| 900 | ~5–6 | ~9 | ~8–10 |
+
+cpu-api's numbers depend on how fast the nodes' CPUs are, which is part of the point: a CPU
+target has to be re-tuned when hardware or request mix changes.
 
 ### What you should see
 
@@ -470,6 +532,9 @@ It's worth calling out during the demo.
 | `behavior.scaleDown.stabilizationWindowSeconds` | 120 | how long to hold before scaling in (default is 300) |
 | Deployment env `DEMO_SIMULATION_LATENCY_PER_RPS_MS` | 1.0 | per-pod capacity (raise it so fewer req/s are needed per pod) |
 | Deployment env `DEMO_SIMULATION_BASE_LATENCY_MS` | 20 | latency floor (keep it well below the target or the HPA never scales in) |
+| concurrency-api ScaledObject `threshold` | 10 | requests in progress per pod |
+| cpu-api HPA `averageUtilization` | 70 | % of the CPU request |
+| cpu-api env `DEMO_SIMULATION_CPU_WORK_MS` | 3 | CPU per request (raise it to need more pods per req/s) |
 | PromQL window `[1m]` | 1m | responsiveness vs noise |
 
 ## Troubleshooting
@@ -486,6 +551,8 @@ Run `./scripts/verify-metrics.sh` first. It checks each hop in order.
 - **Perses: `no matches for kind "UIPlugin"`.** COO isn't installed yet (`oc -n openshift-cluster-observability-operator get csv`), or the manifest uses the wrong group; it must be `observability.openshift.io/v1alpha1`.
 - **Perses: dashboard panels show no data.** Check `oc get persesglobaldatasource` lists a datasource with `Available=True`, send some traffic, and test as a user with `cluster-monitoring-view`.
 - **Perses: `PersesDashboard` stays in "Starting reconciliation" or turns Degraded.** Check `oc -n openshift-cluster-observability-operator get deploy | grep -i perses` and that deployment's logs for the rejected field.
+- **cpu-api never scales.** The image predates the CPU work mode, so `DEMO_SIMULATION_CPU_WORK_MS` is ignored: rebuild (`oc -n hpa-demo start-build latency-api --from-dir=app --follow`). `GET /api/admin/simulation` on cpu-api should show `cpuWorkMs: 3.0`.
+- **cpu-api scales up briefly right after a rollout.** JVM start-up burns CPU. The HPA ignores CPU from pods that aren't ready yet, but a burst just after readiness can still nudge it; the 2-minute scale-down window absorbs it.
 - **Load doesn't spread to new pods.** The Service balances per connection, not per request. Lower `server.tomcat.max-keep-alive-requests` in the app so connections turn over faster.
 - **k6 logs `connect: cannot assign requested address`.** The load generator ran out of local ports because it opened too many new connections; leave `NEW_CONNECTION_PER_ITERATION` unset. If the VU count sits at its maximum, raise `MAX_VUS`.
 
@@ -497,6 +564,7 @@ oc delete -k deploy/03-grafana/instance && oc delete -k deploy/03-grafana/operat
 oc delete -k deploy/03-perses/dashboard                                              # if used
 oc delete -f deploy/03-perses/datasource/thanos-global-datasource.yaml               # if you created it
 # Optionally (platform-wide): the monitoring UIPlugin, then COO's subscription and CSV
+oc delete -k deploy/02c-cpu-hpa                                # if used
 oc delete -k deploy/02a-autoscaling-keda/scaledobject           # if used
 oc delete -k deploy/02b-autoscaling-prometheus-adapter/adapter  # if used (also removes APIServices)
 oc delete -k deploy/01-app

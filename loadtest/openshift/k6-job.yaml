@@ -19,8 +19,10 @@ spec:
           image: docker.io/grafana/k6:latest
           args: ["run", "/scripts/hpa-ramp.js"]
           env:
-            - name: BASE_URL
-              value: http://latency-api.hpa-demo.svc.cluster.local:8080
+            # All three apps get the same load profile, each its own k6 scenario.
+            # Remove an entry to load-test fewer apps.
+            - name: TARGETS
+              value: "http://latency-api.hpa-demo.svc.cluster.local:8080,http://concurrency-api.hpa-demo.svc.cluster.local:8080,http://cpu-api.hpa-demo.svc.cluster.local:8080"
             - name: PEAK_RPS
               value: "600"
             - name: STEP_DURATION
@@ -35,11 +37,11 @@ spec:
               value: /tmp
           resources:
             requests:
-              cpu: 500m
-              memory: 256Mi
+              cpu: "1"
+              memory: 512Mi
             limits:
-              cpu: "2"
-              memory: 1Gi
+              cpu: "3"
+              memory: 2Gi
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true

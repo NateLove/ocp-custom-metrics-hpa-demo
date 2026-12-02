@@ -39,10 +39,10 @@ public class SimulationAdminController {
     @Operation(summary = "Change simulated latency on this pod", description = "Omit a field to leave it unchanged, e.g. {\"baseLatencyMs\": 150}")
     @PutMapping
     public CapacitySimulator.SimulationSettings update(@RequestBody SimulationUpdate update) {
-        simulator.update(update.baseLatencyMs(), update.latencyPerRpsMs(), update.jitterMs());
+        simulator.update(update.baseLatencyMs(), update.latencyPerRpsMs(), update.jitterMs(), update.cpuWorkMs());
         return simulator.current();
     }
 
-    public record SimulationUpdate(Integer baseLatencyMs, Double latencyPerRpsMs, Integer jitterMs) {
+    public record SimulationUpdate(Integer baseLatencyMs, Double latencyPerRpsMs, Integer jitterMs, Double cpuWorkMs) {
     }
 }
