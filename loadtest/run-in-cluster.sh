@@ -46,8 +46,26 @@ oc kustomize . | awk \
   /- name: COOLDOWN$/      { setnext(cool); next }
   { print }' | oc apply -f -
 
+# Wait for the k6 container to start (or the pod to finish) before streaming.
+# `oc wait` can't be used straight away: with a label selector it fails at once
+# if the Job hasn't created its pod yet, and `oc logs` fails while the
+# container is still being created (e.g. pulling the k6 image).
 echo "Waiting for k6 pod..."
-oc -n "$NS" wait --for=condition=Ready pod -l job-name=k6-hpa-ramp --timeout=180s || true
+phase=""
+for _ in $(seq 1 120); do
+  phase=$(oc -n "$NS" get pods -l job-name=k6-hpa-ramp \
+    -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)
+  case "$phase" in Running|Succeeded|Failed) break ;; esac
+  sleep 3
+done
+case "$phase" in
+  Running|Succeeded|Failed) ;;
+  *)
+    echo "k6 pod didn't start within 6 minutes (phase: ${phase:-none}). Check:" >&2
+    echo "  oc -n $NS describe pod -l job-name=k6-hpa-ramp" >&2
+    exit 1 ;;
+esac
+
 echo "Streaming k6 output. Ctrl-C stops streaming only; to abort the test:"
 echo "  oc -n $NS delete job k6-hpa-ramp"
 oc -n "$NS" logs -f job/k6-hpa-ramp
