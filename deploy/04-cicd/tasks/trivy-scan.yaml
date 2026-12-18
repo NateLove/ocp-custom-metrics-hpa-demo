@@ -1,0 +1,44 @@
+# Vulnerability scan of a pushed image (Trivy). Prints HIGH and CRITICAL findings,
+# then fails on any CRITICAL one that has a fix available (unfixed CVEs in the
+# Red Hat base image can't be acted on, so they don't block a release).
+# Trivy is pinned by digest (v0.76.2): its March 2026 releases 0.69.4-0.69.6 were
+# compromised, so never follow a moving tag here.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: trivy-scan
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: IMAGE
+      description: Image reference with digest (repo@sha256:...)
+    - name: FAIL_ON
+      default: CRITICAL
+  volumes:
+    - name: service-ca
+      configMap: {name: service-ca}
+  steps:
+    - name: scan
+      image: ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+      volumeMounts:
+        - {name: service-ca, mountPath: /service-ca}
+      env:
+        - {name: HOME, value: /tmp}
+        - {name: IMAGE, value: $(params.IMAGE)}
+        - {name: FAIL_ON, value: $(params.FAIL_ON)}
+      computeResources:
+        requests: {cpu: 500m, memory: 512Mi}
+        limits: {memory: 2Gi}
+      script: |
+        #!/bin/sh
+        set -eu
+        # Public CAs (vulnerability DB download) plus the service CA (internal registry)
+        cat /etc/ssl/certs/ca-certificates.crt /service-ca/service-ca.crt > /tmp/ca.pem
+        export SSL_CERT_FILE=/tmp/ca.pem
+        export TRIVY_USERNAME=pipeline
+        TRIVY_PASSWORD="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
+        export TRIVY_PASSWORD
+        opts="--cache-dir /tmp/trivy --no-progress --scanners vuln"
+        trivy image $opts --severity HIGH,CRITICAL "$IMAGE"
+        echo "Gate: no fixable $FAIL_ON vulnerabilities"
+        trivy image $opts --skip-db-update --severity "$FAIL_ON" --ignore-unfixed --exit-code 1 "$IMAGE"

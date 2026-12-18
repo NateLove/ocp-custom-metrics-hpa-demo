@@ -1,0 +1,36 @@
+# Runs a k6 script from the repo (loadtest/k6/) against an environment's Services.
+# smoke.js fails on >1% errors or p95 > 500 ms; hpa-ramp.js fails on >2% errors.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: k6
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: SCRIPT
+      description: Path in the repo, e.g. loadtest/k6/smoke.js
+    - name: TARGETS
+      description: Comma-separated base URLs
+    - {name: PEAK_RPS, default: "600"}
+    - {name: STEP_DURATION, default: 3m}
+    - {name: HOLD_DURATION, default: 5m}
+    - {name: COOLDOWN, default: 5m}
+  workspaces:
+    - name: source
+      readOnly: true
+  steps:
+    - name: k6
+      image: docker.io/grafana/k6@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+      command: [k6]
+      args: [run, --quiet, $(workspaces.source.path)/$(params.SCRIPT)]
+      env:
+        - {name: HOME, value: /tmp}
+        - {name: K6_NO_USAGE_REPORT, value: "true"}
+        - {name: TARGETS, value: $(params.TARGETS)}
+        - {name: PEAK_RPS, value: $(params.PEAK_RPS)}
+        - {name: STEP_DURATION, value: $(params.STEP_DURATION)}
+        - {name: HOLD_DURATION, value: $(params.HOLD_DURATION)}
+        - {name: COOLDOWN, value: $(params.COOLDOWN)}
+      computeResources:
+        requests: {cpu: "1", memory: 512Mi}
+        limits: {cpu: "3", memory: 2Gi}

@@ -1,0 +1,49 @@
+# The autoscaling gate: passes once every Deployment has been scaled to at least
+# MIN_REPLICAS (by KEDA or the CPU HPA) while the k6 ramp runs next to it; fails
+# if that doesn't happen within TIMEOUT_SECONDS.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: scale-check
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: NAMESPACE
+    - name: DEPLOYMENTS
+      default: latency-api concurrency-api cpu-api
+    - name: MIN_REPLICAS
+      default: "2"
+    - name: TIMEOUT_SECONDS
+      default: "480"
+  results:
+    - name: PEAK_REPLICAS
+      description: Highest replica count seen per Deployment
+  steps:
+    - name: watch
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+      env:
+        - {name: NS, value: $(params.NAMESPACE)}
+        - {name: DEPLOYMENTS, value: $(params.DEPLOYMENTS)}
+        - {name: MIN, value: $(params.MIN_REPLICAS)}
+        - {name: TIMEOUT, value: $(params.TIMEOUT_SECONDS)}
+      script: |
+        #!/bin/bash
+        set -u
+        declare -A peak
+        for d in $DEPLOYMENTS; do peak[$d]=0; done
+        end=$(( $(date +%s) + TIMEOUT ))
+        while :; do
+          done_all=1; line=""
+          for d in $DEPLOYMENTS; do
+            r=$(oc -n "$NS" get deploy "$d" -o jsonpath='{.status.readyReplicas}' 2>/dev/null); r=${r:-0}
+            (( r > peak[$d] )) && peak[$d]=$r
+            (( peak[$d] >= MIN )) || done_all=0
+            line+="$d=$r(peak ${peak[$d]}) "
+          done
+          echo "$(date +%T) $line"
+          summary=""; for d in $DEPLOYMENTS; do summary+="$d=${peak[$d]} "; done
+          printf '%s' "$summary" > $(results.PEAK_REPLICAS.path)
+          if (( done_all )); then echo "PASS: every app scaled to >= $MIN ready replicas"; exit 0; fi
+          if (( $(date +%s) >= end )); then echo "FAIL: not every app reached $MIN ready replicas in ${TIMEOUT}s"; exit 1; fi
+          sleep 10
+        done

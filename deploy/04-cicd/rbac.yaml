@@ -1,0 +1,100 @@
+# Who can do what:
+#  - the three environments pull images from hpa-demo-cicd;
+#  - the pipelines (ServiceAccount `pipeline`, made by OpenShift Pipelines in
+#    every namespace) watch rollouts in the environments and ask Argo CD to
+#    refresh the qa and prod Applications right after committing a new digest;
+#  - the poller starts PipelineRuns and keeps its state in a ConfigMap.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hpa-demo-envs-image-puller
+  namespace: hpa-demo-cicd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:image-puller
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:serviceaccounts:hpa-demo-dev"}
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:serviceaccounts:hpa-demo-qa"}
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:serviceaccounts:hpa-demo"}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hpa-demo-cicd-pipeline-view
+  namespace: hpa-demo-dev
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+subjects:
+  - {kind: ServiceAccount, name: pipeline, namespace: hpa-demo-cicd}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hpa-demo-cicd-pipeline-view
+  namespace: hpa-demo-qa
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+subjects:
+  - {kind: ServiceAccount, name: pipeline, namespace: hpa-demo-cicd}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hpa-demo-cicd-pipeline-view
+  namespace: hpa-demo
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+subjects:
+  - {kind: ServiceAccount, name: pipeline, namespace: hpa-demo-cicd}
+---
+# Argo CD Applications for qa and prod (named in the release pipeline's params)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hpa-demo-cicd-refresh
+  namespace: openshift-gitops
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    resourceNames: [hpa-demo-qa, hpa-demo-prod]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hpa-demo-cicd-refresh
+  namespace: openshift-gitops
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: hpa-demo-cicd-refresh}
+subjects:
+  - {kind: ServiceAccount, name: pipeline, namespace: hpa-demo-cicd}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: poller
+  namespace: hpa-demo-cicd
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: poller
+  namespace: hpa-demo-cicd
+rules:
+  - apiGroups: [tekton.dev]
+    resources: [pipelineruns]
+    verbs: [get, list, create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [poller-state]
+    verbs: [get, update, patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: poller
+  namespace: hpa-demo-cicd
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: poller}
+subjects:
+  - {kind: ServiceAccount, name: poller, namespace: hpa-demo-cicd}

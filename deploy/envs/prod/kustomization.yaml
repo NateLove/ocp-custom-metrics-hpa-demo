@@ -1,0 +1,12 @@
+# prod: namespace hpa-demo (the demo's original namespace, which the dashboards and
+# load-test scripts use). The image digest is written here by the release pipeline
+# after it passes qa. Don't edit it by hand: cut a new tag instead.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: hpa-demo
+resources:
+  - ../base
+images:
+  - name: image-registry.openshift-image-registry.svc:5000/hpa-demo/latency-api
+    newName: image-registry.openshift-image-registry.svc:5000/hpa-demo-cicd/latency-api
+    digest: sha256:d065e8c433cf11e6c0545d6cd610693684e9ffe210743be73390c73a26502248 # release: seed (the image prod ran before CI/CD)

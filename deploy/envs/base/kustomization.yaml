@@ -1,0 +1,53 @@
+# What every environment runs: the three apps (01-app) plus their autoscaling
+# (KEDA ScaledObjects and the CPU HPA), without the in-cluster build. Images come
+# from the CI/CD pipeline (deploy/04-cicd), which builds into hpa-demo-cicd.
+# The overlays (dev, qa, prod) set the namespace and the image.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../01-app
+  - ../../02a-autoscaling-keda/scaledobject
+  - ../../02c-cpu-hpa
+patches:
+  # Built by the pipeline instead
+  - patch: |-
+      $patch: delete
+      apiVersion: build.openshift.io/v1
+      kind: BuildConfig
+      metadata:
+        name: latency-api
+  - patch: |-
+      $patch: delete
+      apiVersion: image.openshift.io/v1
+      kind: ImageStream
+      metadata:
+        name: latency-api
+  # The image comes from Git (qa, prod) or from dev's own trigger (dev)
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: remove
+        path: /metadata/annotations/image.openshift.io~1triggers
+  # KEDA queries Thanos on its tenancy port (9092), which only returns series from
+  # the namespace in the trigger's `namespace` field, so the queries need no
+  # namespace matcher and work unchanged in every environment.
+  - target:
+      kind: ScaledObject
+      name: latency-api
+    patch: |-
+      - op: replace
+        path: /spec/triggers/0/metadata/query
+        value: >-
+          (
+            1000 * sum(rate(app_api_response_time_seconds_sum{service="latency-api"}[1m]))
+            /
+            clamp_min(sum(rate(app_api_response_time_seconds_count{service="latency-api"}[1m])), 0.001)
+          ) or vector(0)
+  - target:
+      kind: ScaledObject
+      name: concurrency-api
+    patch: |-
+      - op: replace
+        path: /spec/triggers/0/metadata/query
+        value: >-
+          sum(rate(app_api_response_time_seconds_sum{service="concurrency-api"}[1m])) or vector(0)

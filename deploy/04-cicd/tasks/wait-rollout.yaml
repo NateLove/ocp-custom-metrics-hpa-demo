@@ -1,0 +1,35 @@
+# Waits until the environment's Deployments run the given image digest and have
+# finished rolling out.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: wait-rollout
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: NAMESPACE
+    - name: IMAGE_DIGEST
+    - name: DEPLOYMENTS
+      default: latency-api concurrency-api cpu-api
+    - name: TIMEOUT_SECONDS
+      default: "900"
+  steps:
+    - name: wait
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+      env:
+        - {name: NS, value: $(params.NAMESPACE)}
+        - {name: DIGEST, value: $(params.IMAGE_DIGEST)}
+        - {name: DEPLOYMENTS, value: $(params.DEPLOYMENTS)}
+        - {name: TIMEOUT, value: $(params.TIMEOUT_SECONDS)}
+      script: |
+        #!/bin/bash
+        set -eu
+        end=$(( $(date +%s) + TIMEOUT ))
+        for d in $DEPLOYMENTS; do
+          until [[ "$(oc -n "$NS" get deploy "$d" -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null)" == *"@$DIGEST" ]]; do
+            (( $(date +%s) < end )) || { echo "$NS/$d never got $DIGEST"; exit 1; }
+            sleep 10
+          done
+          echo "$NS/$d has $DIGEST, waiting for the rollout"
+          oc -n "$NS" rollout status "deploy/$d" --timeout=$(( end - $(date +%s) ))s
+        done

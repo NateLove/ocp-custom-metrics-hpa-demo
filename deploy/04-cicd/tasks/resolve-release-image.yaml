@@ -1,0 +1,61 @@
+# For a release tag: finds the image CI built for the tagged code and tags it
+# with the release name (latency-api:v1.2.0), so it's kept and easy to find.
+# The tagged commit may be one of the pipeline's own "[skip ci]" digest commits,
+# which CI doesn't build, so the build commit is the newest ancestor without
+# "[skip ci]". If CI hasn't finished that build yet, this waits for it.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: resolve-release-image
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: RELEASE
+    - name: IMAGE_REPO
+      default: image-registry.openshift-image-registry.svc:5000/hpa-demo-cicd/latency-api
+    - name: TIMEOUT_SECONDS
+      default: "1800"
+  workspaces:
+    - name: source
+      description: The repo at the tag, with history (git-clone DEPTH 0)
+  results:
+    - name: BUILD_COMMIT
+    - name: IMAGE_DIGEST
+    - name: IMAGE
+      description: IMAGE_REPO@IMAGE_DIGEST
+  steps:
+    - name: find-build-commit
+      image: registry.redhat.io/openshift-pipelines/pipelines-git-init-rhel9@sha256:00ac90f71d893d8fb2453f62e69251c14db4d8013f067392f5ed2b455a8f00aa
+      workingDir: $(workspaces.source.path)
+      env:
+        - {name: HOME, value: /tmp}
+      script: |
+        #!/bin/sh
+        set -eu
+        git config --global --add safe.directory "$PWD"
+        commit=$(git log -n 200 --format='%H %s' HEAD | grep -v '\[skip ci\]' | head -1 | cut -d' ' -f1)
+        [ -n "$commit" ] || { echo "no built commit found below the tag"; exit 1; }
+        git log -1 --format='Build commit: %h %s' "$commit"
+        printf '%s' "$commit" > $(results.BUILD_COMMIT.path)
+    - name: find-image
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+      env:
+        - {name: RELEASE, value: $(params.RELEASE)}
+        - {name: REPO, value: $(params.IMAGE_REPO)}
+        - {name: TIMEOUT, value: $(params.TIMEOUT_SECONDS)}
+      script: |
+        #!/bin/bash
+        set -eu
+        commit=$(cat $(results.BUILD_COMMIT.path))
+        end=$(( $(date +%s) + TIMEOUT ))
+        until digest=$(oc get istag "latency-api:$commit" -o jsonpath='{.image.metadata.name}' 2>/dev/null) && [[ -n "$digest" ]]; do
+          failed=$(oc get pipelinerun -l "hpa-demo.cicd/commit=$commit,tekton.dev/pipeline=hpa-demo-ci"             -o jsonpath='{range .items[*]}{.status.conditions[0].reason}{"\n"}{end}' 2>/dev/null | grep -cE 'Failed|Cancelled|Timeout' || true)
+          running=$(oc get pipelinerun -l "hpa-demo.cicd/commit=$commit,tekton.dev/pipeline=hpa-demo-ci"             -o jsonpath='{range .items[*]}{.status.conditions[0].reason}{"\n"}{end}' 2>/dev/null | grep -cE 'Running|Started|Pending|^$' || true)
+          if (( failed > 0 && running == 0 )); then echo "CI failed for $commit: fix it and tag again"; exit 1; fi
+          (( $(date +%s) < end )) || { echo "no image for $commit after ${TIMEOUT}s"; exit 1; }
+          echo "waiting for CI to build $commit"; sleep 30
+        done
+        oc tag "latency-api@$digest" "latency-api:$RELEASE"
+        printf '%s' "$digest" > $(results.IMAGE_DIGEST.path)
+        printf '%s' "$REPO@$digest" > $(results.IMAGE.path)
+        echo "$RELEASE = $REPO@$digest"

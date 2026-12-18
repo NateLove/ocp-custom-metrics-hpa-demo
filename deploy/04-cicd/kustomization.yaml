@@ -1,0 +1,21 @@
+# CI/CD for the demo (OpenShift Pipelines). See README "CI/CD with Tekton".
+# Needs: the OpenShift Pipelines operator (with Tekton Chains), Argo CD
+# Applications hpa-demo-dev/-qa/-prod for deploy/envs/*, and two things that
+# can't be in Git: Secret hpa-demo-git (GitHub token, key `token`) and
+# ConfigMap signing-pubkey (key cosign.pub) in hpa-demo-cicd.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - tasks/maven-test.yaml
+  - tasks/trivy-scan.yaml
+  - tasks/verify-signature.yaml
+  - tasks/resolve-release-image.yaml
+  - tasks/promote.yaml
+  - tasks/wait-rollout.yaml
+  - tasks/k6.yaml
+  - tasks/scale-check.yaml
+  - pipelines/ci.yaml
+  - pipelines/release.yaml
+  - poller

@@ -1,0 +1,45 @@
+# Checks Tekton Chains' signature and SLSA provenance attestation on an image,
+# with the public half of openshift-pipelines/signing-secrets (ConfigMap
+# signing-pubkey, made by the homelab's `make secrets`). An image that wasn't
+# built by this cluster's pipelines can't be released.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: verify-signature
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: IMAGE
+      description: Image reference with digest (repo@sha256:...)
+  volumes:
+    - name: service-ca
+      configMap: {name: service-ca}
+    - name: pubkey
+      configMap: {name: signing-pubkey}
+    - name: work
+      emptyDir: {}
+  stepTemplate:
+    env:
+      - {name: HOME, value: /work}
+      - {name: DOCKER_CONFIG, value: /work}
+      - {name: SSL_CERT_FILE, value: /service-ca/service-ca.crt}
+    volumeMounts:
+      - {name: service-ca, mountPath: /service-ca}
+      - {name: pubkey, mountPath: /keys}
+      - {name: work, mountPath: /work}
+  steps:
+    - name: registry-login
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+      script: |
+        #!/bin/bash
+        set -eu
+        auth=$(printf 'pipeline:%s' "$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" | base64 -w0)
+        printf '{"auths":{"image-registry.openshift-image-registry.svc:5000":{"auth":"%s"}}}' "$auth" > /work/config.json
+    - name: verify-signature
+      image: registry.redhat.io/rhtas/cosign-rhel9@sha256:207f0830835fdb2074b405c92f1ea072157dce015bd7dc5402b6216ee5413317
+      command: [cosign]
+      args: [verify, --key, /keys/cosign.pub, --insecure-ignore-tlog=true, --output, text, $(params.IMAGE)]
+    - name: verify-provenance
+      image: registry.redhat.io/rhtas/cosign-rhel9@sha256:207f0830835fdb2074b405c92f1ea072157dce015bd7dc5402b6216ee5413317
+      command: [cosign]
+      args: [verify-attestation, --key, /keys/cosign.pub, --insecure-ignore-tlog=true, --type, slsaprovenance, --output, text, $(params.IMAGE)]

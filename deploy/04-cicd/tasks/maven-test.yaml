@@ -1,0 +1,25 @@
+# Unit tests (mvn test) for the app in app/. Dependencies download on every run.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: maven-test
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: CONTEXT
+      default: app
+  workspaces:
+    - name: source
+  steps:
+    - name: test
+      image: registry.access.redhat.com/ubi9/openjdk-21:latest
+      workingDir: $(workspaces.source.path)/$(params.CONTEXT)
+      env:
+        - {name: HOME, value: /tmp}
+      computeResources:
+        requests: {cpu: 500m, memory: 1Gi}
+        limits: {memory: 2Gi}
+      script: |
+        #!/bin/bash
+        set -eu
+        mvn -B -ntp -Dmaven.repo.local=/tmp/m2 test
