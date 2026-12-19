@@ -89,7 +89,7 @@ def version_key(tag):
 
 def main():
     cm = load_state()
-    data = cm.get("data") or {}
+    data = dict(cm.get("data") or {})  # a copy, to compare against at the end
 
     # --- commits on BRANCH -> CI
     head = gh(f"repos/{REPO}/commits/{BRANCH}")["sha"]
