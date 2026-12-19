@@ -113,7 +113,7 @@ touching the system under test, and its own CPU use never appears in the app's m
 
 ## 3. The application
 
-`app/` is a Spring Boot 3.5 / Java 21 service. Its business logic is deliberately trivial (an
+`app/` is a Spring Boot 4.2 / Java 21 service. Its business logic is deliberately trivial (an
 in-memory product catalog); everything interesting is in how it measures itself and how its
 latency responds to load.
 

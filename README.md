@@ -43,7 +43,7 @@ with `./scripts/demo.sh`: an interactive walkthrough in two parts, first the Spr
 ## What's in the repo
 
 ```
-app/                                   Spring Boot 3.5 / Java 21 app + Dockerfile (UBI 9)
+app/                                   Spring Boot 4.2 / Java 21 app + Dockerfile (UBI 9)
 deploy/
   00-user-workload-monitoring/         enable monitoring for user-defined projects
   01-app/                              Namespace, BuildConfig, ImageStream, Deployment, Service, Route, ServiceMonitor
