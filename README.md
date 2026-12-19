@@ -52,6 +52,8 @@ deploy/
   02c-cpu-hpa/                         Standard CPU HPA for the cpu-api comparison app
   03-grafana/                          Grafana Operator, Grafana instance, Thanos datasource, dashboard
   03-perses/                           Alternative: same dashboard as Perses in the OpenShift console (COO)
+  04-cicd/                             Tekton CI/CD: pipelines, tasks, GitHub poller (see "CI/CD with Tekton")
+  envs/{dev,qa,prod}/                  the apps + autoscaling per environment, images from the pipeline
 loadtest/                              k6 scripts, in-cluster Job, run/watch helpers
 scripts/verify-metrics.sh              checks every hop of the metric pipeline
 scripts/demo.sh                        interactive live demo: Spring Boot side, then OpenShift (docs/DEMO.md)
@@ -546,6 +548,69 @@ Expect about 1–1.5 minutes between a load change and the scaling reaction. Tha
 It's worth calling out during the demo.
 
 ---
+
+## CI/CD with Tekton (OpenShift Pipelines)
+
+Everything above deploys by hand. `deploy/04-cicd` and `deploy/envs` turn it into a
+GitOps delivery flow with three environments:
+
+| Environment | Namespace | Runs | Deployed by |
+|---|---|---|---|
+| dev | `hpa-demo-dev` | the latest build of `main` | image trigger on `hpa-demo-cicd/latency-api:latest` |
+| qa | `hpa-demo-qa` | the release being tested | release pipeline commits the digest to `deploy/envs/qa` |
+| prod | `hpa-demo` | the last release that passed qa | release pipeline commits the digest to `deploy/envs/prod` |
+
+```
+push to main ──► hpa-demo-ci
+                 clone ─ unit tests ─ build (buildah) ─ Trivy scan ─ tag :latest ─ dev rollout ─ smoke test
+                                         │
+                                         └─ Tekton Chains signs the image + SLSA provenance
+
+git tag v1.2.0 ─► hpa-demo-release
+                 find the tagged build ─┬─ verify signature + provenance ─┬─ deploy qa ─ smoke test ─┬─ k6 ramp ─────────┬─ deploy prod ─ smoke test
+                                        └─ re-scan (new CVEs?) ───────────┘                          └─ autoscaling gate ┘
+```
+
+- **No webhooks needed.** The cluster usually isn't reachable from GitHub, so a CronJob
+  (`deploy/04-cicd/poller`) checks the repo every 3 minutes and starts the pipelines. The
+  release pipeline's own digest commits say `[skip ci]`, so they don't start CI.
+- **Builds once, promotes the same image.** A release doesn't rebuild: it takes the image CI
+  built for the tagged commit (`latency-api:<commit>`, tagged `latency-api:<release>` too), so
+  qa and prod run exactly the bytes that were tested.
+- **Supply chain checks.** Trivy (pinned by digest) fails a build on fixable CRITICAL CVEs, and a
+  release re-scans in case new CVEs were published since. A release only ships images whose Tekton
+  Chains signature and provenance verify against the cluster's signing key.
+- **The autoscaling gate** is this demo's own test: k6 ramps all three apps in qa
+  (`LOAD_PEAK_RPS`, default 450 req/s each) while `scale-check` waits for every app to reach at
+  least 2 ready replicas. If KEDA or the HPA doesn't scale, prod isn't touched.
+- **Argo CD shows what runs where.** qa and prod are plain kustomize overlays with an image digest;
+  every promotion is a commit saying which release went where.
+
+### Cutting a release
+
+```bash
+git tag v1.2.0 && git push origin v1.2.0
+```
+
+Within 3 minutes `hpa-demo-release` starts (console: Pipelines → hpa-demo-cicd, or
+`tkn pipelinerun logs -f -n hpa-demo-cicd --last`). Tags must look like `v1`, `v1.2` or `v1.2.0`.
+If several tags arrive at once, only the newest is released. To rerun a release, start the
+pipeline from the console with `RELEASE` and `GIT_REVISION` set to the tag.
+
+### Setting it up on another cluster
+
+1. Install OpenShift Pipelines (it includes Tekton Chains) and set Chains to sign with a key:
+   create `openshift-pipelines/signing-secrets` with your private key as `x509.pem` (ECDSA P-256),
+   and set TektonConfig `spec.chain` to `artifacts.taskrun.format: in-toto`,
+   `artifacts.taskrun.storage: oci`, `artifacts.oci.storage: oci`, `transparency.enabled: "false"`.
+2. In `hpa-demo-cicd`: ConfigMap `signing-pubkey` (key `cosign.pub`, the public key) and Secret
+   `hpa-demo-git` (key `token`): a fine-grained GitHub token with **Contents: read and write**
+   on this repo, so the release pipeline can push the digests.
+3. Point `GITHUB_REPO` (poller/cronjob.yaml) and the pipelines' `GIT_URL` at your fork.
+4. Deploy `deploy/04-cicd`, `deploy/envs/dev`, `deploy/envs/qa` and `deploy/envs/prod` (for
+   example as four Argo CD Applications named `hpa-demo-dev`, `hpa-demo-qa`, `hpa-demo-prod`
+   and `hpa-demo-cicd`; give the dev one an ignoreDifferences on the Deployments' image), plus
+   the KEDA controller from `deploy/02a-autoscaling-keda/controller`.
 
 ## Tuning knobs
 
