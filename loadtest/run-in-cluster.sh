@@ -8,6 +8,7 @@
 #   APPS="latency-api cpu-api" ./loadtest/run-in-cluster.sh
 set -euo pipefail
 cd "$(dirname "$0")"
+command -v helm >/dev/null || { echo "needs helm (https://helm.sh/docs/intro/install/)" >&2; exit 1; }
 
 NS=hpa-demo-loadtest
 APPS="${APPS:-latency-api concurrency-api cpu-api}"
@@ -35,16 +36,11 @@ COOLDOWN="${COOLDOWN:-5m}"
 # Jobs are immutable - remove any previous run first
 oc -n "$NS" delete job k6-hpa-ramp --ignore-not-found --wait=true 2>/dev/null || true
 
-# Render the kustomization and override the env values that follow each name
-oc kustomize . | awk \
-  -v url="$TARGETS" -v peak="$PEAK_RPS" -v step="$STEP_DURATION" -v hold="$HOLD_DURATION" -v cool="$COOLDOWN" '
-  function setnext(v) { print; getline; sub(/value: .*/, "value: \"" v "\""); print }
-  /- name: TARGETS$/       { setnext(url);  next }
-  /- name: PEAK_RPS$/      { setnext(peak); next }
-  /- name: STEP_DURATION$/ { setnext(step); next }
-  /- name: HOLD_DURATION$/ { setnext(hold); next }
-  /- name: COOLDOWN$/      { setnext(cool); next }
-  { print }' | oc apply -f -
+# Render the chart (this directory) with the settings above and apply it
+helm template loadtest . \
+  --set "targets={$TARGETS}" \
+  --set-string peakRps="$PEAK_RPS",stepDuration="$STEP_DURATION",holdDuration="$HOLD_DURATION",cooldown="$COOLDOWN" \
+  | oc apply -f -
 
 # Wait for the k6 container to start (or the pod to finish) before streaming.
 # `oc wait` can't be used straight away: with a label selector it fails at once

@@ -1,0 +1,88 @@
+# CI: every commit to main (started by the poller, or by hand from the console).
+#   clone -> unit tests -> build + push latency-api:<commit> (signed by Tekton
+#   Chains) -> vulnerability scan -> move :latest -> dev rolls out -> smoke test
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: hpa-demo-ci
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: GIT_URL
+      default: {{ .Values.git.url }}
+    - name: GIT_REVISION
+      description: Commit SHA (or branch) to build
+      default: {{ .Values.git.branch }}
+    - name: IMAGE_REPO
+      default: image-registry.openshift-image-registry.svc:5000/hpa-demo-cicd/latency-api
+  workspaces:
+    - name: source
+  tasks:
+    - name: clone
+      taskRef:
+        resolver: cluster
+        params:
+          - {name: kind, value: task}
+          - {name: name, value: git-clone}
+          - {name: namespace, value: openshift-pipelines}
+      params:
+        - {name: URL, value: $(params.GIT_URL)}
+        - {name: REVISION, value: $(params.GIT_REVISION)}
+      workspaces:
+        - {name: output, workspace: source}
+
+    - name: unit-test
+      runAfter: [clone]
+      taskRef: {name: maven-test}
+      workspaces:
+        - {name: source, workspace: source}
+
+    - name: build
+      runAfter: [unit-test]
+      taskRef:
+        resolver: cluster
+        params:
+          - {name: kind, value: task}
+          - {name: name, value: buildah}
+          - {name: namespace, value: openshift-pipelines}
+      params:
+        - {name: IMAGE, value: "$(params.IMAGE_REPO):$(tasks.clone.results.COMMIT)"}
+        - {name: CONTEXT, value: app}
+        - {name: DOCKERFILE, value: ./Dockerfile}
+      workspaces:
+        - {name: source, workspace: source}
+
+    - name: scan
+      runAfter: [build]
+      taskRef: {name: trivy-scan}
+      params:
+        - {name: IMAGE, value: "$(params.IMAGE_REPO)@$(tasks.build.results.IMAGE_DIGEST)"}
+
+    - name: tag-latest
+      runAfter: [scan]
+      taskRef:
+        resolver: cluster
+        params:
+          - {name: kind, value: task}
+          - {name: name, value: openshift-client}
+          - {name: namespace, value: openshift-pipelines}
+      params:
+        - name: SCRIPT
+          value: oc tag "latency-api@$(tasks.build.results.IMAGE_DIGEST)" latency-api:latest
+
+    - name: dev-rollout
+      runAfter: [tag-latest]
+      taskRef: {name: wait-rollout}
+      params:
+        - {name: NAMESPACE, value: hpa-demo-dev}
+        - {name: IMAGE_DIGEST, value: $(tasks.build.results.IMAGE_DIGEST)}
+
+    - name: dev-smoke-test
+      runAfter: [dev-rollout]
+      taskRef: {name: k6}
+      params:
+        - {name: SCRIPT, value: loadtest/k6/smoke.js}
+        - name: TARGETS
+          value: http://latency-api.hpa-demo-dev.svc:8080,http://concurrency-api.hpa-demo-dev.svc:8080,http://cpu-api.hpa-demo-dev.svc:8080
+      workspaces:
+        - {name: source, workspace: source}

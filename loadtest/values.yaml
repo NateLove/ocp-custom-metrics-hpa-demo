@@ -1,0 +1,15 @@
+# The k6 ramp (k6/hpa-ramp.js). ./run-in-cluster.sh sets these from its
+# environment variables; to run it by hand:
+#   helm template loadtest loadtest/ --set peakRps=900 | oc apply -f -
+# All three apps get the same load profile, each its own k6 scenario.
+# Remove an entry to load-test fewer apps.
+targets:
+  - http://latency-api.hpa-demo.svc.cluster.local:8080
+  - http://concurrency-api.hpa-demo.svc.cluster.local:8080
+  - http://cpu-api.hpa-demo.svc.cluster.local:8080
+peakRps: 600
+stepDuration: 3m
+holdDuration: 5m
+cooldown: 5m
+# Pin to a specific tag for repeatable demos
+image: docker.io/grafana/k6:latest

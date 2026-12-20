@@ -1,0 +1,5 @@
+apiVersion: v2
+name: keda-operator
+description: "Red Hat Custom Metrics Autoscaler Operator (KEDA): namespace, OperatorGroup and Subscription"
+type: application
+version: 1.0.0

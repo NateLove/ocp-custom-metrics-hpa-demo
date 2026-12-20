@@ -46,15 +46,15 @@ with `./scripts/demo.sh`: an interactive walkthrough in two parts, first the Spr
 app/                                   Spring Boot 4.2 / Java 21 app + Dockerfile (UBI 9)
 deploy/
   00-user-workload-monitoring/         enable monitoring for user-defined projects
-  01-app/                              Namespace, BuildConfig, ImageStream, Deployment, Service, Route, ServiceMonitor
-  02a-autoscaling-keda/                Option A (Red Hat supported): Custom Metrics Autoscaler + ScaledObject
-  02b-autoscaling-prometheus-adapter/  Option B (community): prometheus-adapter + plain autoscaling/v2 HPA
-  02c-cpu-hpa/                         Standard CPU HPA for the cpu-api comparison app
-  03-grafana/                          Grafana Operator, Grafana instance, Thanos datasource, dashboard
-  03-perses/                           Alternative: same dashboard as Perses in the OpenShift console (COO)
-  04-cicd/                             Tekton CI/CD: pipelines, tasks, GitHub poller (see "CI/CD with Tekton")
-  envs/{dev,qa,prod}/                  the apps + autoscaling per environment, images from the pipeline
-loadtest/                              k6 scripts, in-cluster Job, run/watch helpers
+  01-app/                              Helm chart: the three apps (Deployment, Service, Route, ServiceMonitor),
+                                       the in-cluster build, KEDA ScaledObjects and the CPU HPA (switches in
+                                       values.yaml); values-{dev,qa,prod}.yaml are the CI/CD environments
+  02a-autoscaling-keda/                Option A (Red Hat supported): Custom Metrics Autoscaler operator chart + controller
+  02b-autoscaling-prometheus-adapter/  Option B (community): prometheus-adapter chart + plain autoscaling/v2 HPA
+  03-grafana/                          charts: Grafana Operator; Grafana instance, Thanos datasource, dashboards
+  03-perses/                           Alternative: same dashboards as Perses in the OpenShift console (COO)
+  04-cicd/                             Helm chart: Tekton CI/CD pipelines, tasks, GitHub poller (see "CI/CD with Tekton")
+loadtest/                              k6 scripts, Helm chart for the in-cluster Job, run/watch helpers
 scripts/verify-metrics.sh              checks every hop of the metric pipeline
 scripts/demo.sh                        interactive live demo: Spring Boot side, then OpenShift (docs/DEMO.md)
 scripts/dashboards/                    generators for the dashboards (comparison, namespace overview, per app)
@@ -134,7 +134,11 @@ podman build -t latency-api:local . && podman run --rm -p 8080:8080 latency-api:
 ## Deploy on OpenShift
 
 Prerequisites: OCP 4.14+, `oc` logged in as cluster-admin (operators, APIService, and
-cluster-scoped RBAC need it), and access to `redhat-operators` and `community-operators`.
+cluster-scoped RBAC need it), [Helm 3](https://helm.sh/docs/intro/install/), and access to
+`redhat-operators` and `community-operators`.
+
+Every part is a Helm chart under `deploy/` (and `loadtest/`). The commands below keep all the
+releases in the `hpa-demo` namespace, so `helm list -n hpa-demo` shows what's installed.
 
 ### Step 0: enable user-workload monitoring
 
@@ -152,7 +156,7 @@ oc -n openshift-user-workload-monitoring get pods     # wait for prometheus-user
 **Option 1: in-cluster build (no registry needed)**
 
 ```bash
-oc apply -k deploy/01-app
+helm upgrade --install hpa-demo deploy/01-app -n hpa-demo --create-namespace
 oc -n hpa-demo start-build latency-api --from-dir=app --follow
 oc -n hpa-demo rollout status deploy/latency-api
 ```
@@ -164,8 +168,9 @@ The ImageStream trigger on the Deployment rolls it out automatically when the bu
 ```bash
 podman build -t quay.io/<org>/latency-api:1.0.0 app/
 podman push quay.io/<org>/latency-api:1.0.0
-# uncomment the `images:` block in deploy/01-app/kustomization.yaml, then:
-oc apply -k deploy/01-app
+helm upgrade --install hpa-demo deploy/01-app -n hpa-demo --create-namespace \
+  --set build.enabled=false,imageTrigger.enabled=false \
+  --set image.repository=quay.io/<org>/latency-api,image.tag=1.0.0
 ```
 
 Smoke-test it, then confirm Prometheus is scraping it:
@@ -189,15 +194,15 @@ KEDA queries Thanos Querier with a namespace-scoped token. It serves the result 
 
 ```bash
 # 1. Operator
-oc apply -k deploy/02a-autoscaling-keda/operator
+helm upgrade --install keda-operator deploy/02a-autoscaling-keda/operator -n hpa-demo
 oc -n openshift-keda get csv -w                      # wait for Succeeded
 
 # 2. Controller (KEDA operator + metrics API server)
 oc apply -f deploy/02a-autoscaling-keda/controller/kedacontroller.yaml
 oc -n openshift-keda get pods                        # keda-operator, keda-metrics-apiserver, keda-admission
 
-# 3. Thanos reader SA + token + TriggerAuthentication + ScaledObject
-oc apply -k deploy/02a-autoscaling-keda/scaledobject
+# 3. Thanos reader SA + token + TriggerAuthentication + ScaledObjects (the app chart's keda.enabled)
+helm upgrade hpa-demo deploy/01-app -n hpa-demo --reuse-values --set keda.enabled=true
 oc -n hpa-demo get scaledobject latency-api          # READY=True, ACTIVE=True once metric flows
 oc -n hpa-demo get hpa keda-hpa-latency-api
 ```
@@ -221,7 +226,7 @@ This exposes a true per-pod custom metric, `app_api_response_time_avg_ms`, on
 `custom.metrics.k8s.io`. A vanilla `autoscaling/v2` HPA then uses it with `type: Pods`.
 
 ```bash
-oc apply -k deploy/02b-autoscaling-prometheus-adapter/adapter
+helm upgrade --install prometheus-adapter deploy/02b-autoscaling-prometheus-adapter/adapter -n hpa-demo
 oc -n custom-metrics-adapter rollout status deploy/prometheus-adapter
 oc get apiservice v1beta1.custom.metrics.k8s.io       # AVAILABLE=True
 
@@ -265,12 +270,12 @@ get identical load and you can compare how each autoscaling signal behaves.
 # The CPU work mode is new app code: rebuild first if your image predates it
 oc -n hpa-demo start-build latency-api --from-dir=app --follow
 
-oc apply -k deploy/01-app                              # now includes concurrency-api and cpu-api
+# The app chart always deploys concurrency-api and cpu-api; switch on their autoscalers
+helm upgrade hpa-demo deploy/01-app -n hpa-demo --reuse-values \
+  --set keda.enabled=true,cpuHpa.enabled=true      # concurrency-api ScaledObject + CPU HPA for cpu-api
+# With Option B on latency-api, leave its ScaledObject out:  --set keda.latency.enabled=false
 oc -n hpa-demo rollout status deploy/concurrency-api
 oc -n hpa-demo rollout status deploy/cpu-api
-
-oc apply -k deploy/02a-autoscaling-keda/scaledobject   # adds the concurrency-api ScaledObject
-oc apply -k deploy/02c-cpu-hpa                         # the CPU HPA for cpu-api
 
 oc -n hpa-demo get scaledobject,hpa
 ```
@@ -319,17 +324,17 @@ rather than hand-editing the JSON or YAML.
 #### Step 3a: Grafana dashboard
 
 ```bash
-oc apply -k deploy/03-grafana/operator
+helm upgrade --install grafana-operator deploy/03-grafana/operator -n hpa-demo
 oc -n hpa-demo-grafana get csv -w                    # wait for grafana-operator Succeeded
 
-oc apply -k deploy/03-grafana/instance
+helm upgrade --install grafana deploy/03-grafana/instance -n hpa-demo
 oc -n hpa-demo-grafana get grafana,grafanadatasource,grafanadashboard
 
 # URL
 oc -n hpa-demo-grafana get route -o jsonpath='{.items[0].spec.host}{"\n"}'
 ```
 
-The login is **admin / r3dh4t!**, set in `deploy/03-grafana/instance/admin-credentials.yaml`.
+The login is **admin / r3dh4t!**, set in `deploy/03-grafana/instance/templates/admin-credentials.yaml`.
 This repo is public, so change it for anything other than a lab cluster. Grafana only reads the
 admin password when it first creates its database. The operator's default instance has no
 persistent storage, so a new pod picks up a changed password.
@@ -358,7 +363,7 @@ These steps have been run end to end on a cluster (COO serving `perses.dev/v1alp
 
 ```bash
 # 1. Operator (platform team, once per cluster)
-oc apply -k deploy/03-perses/operator
+helm upgrade --install perses-operator deploy/03-perses/operator -n hpa-demo
 oc -n openshift-cluster-observability-operator get csv -w   # wait for Succeeded
 
 oc api-resources | grep -i uiplugin                          # appears once the CSV succeeds
@@ -378,7 +383,7 @@ oc get persesglobaldatasource thanos-querier-global-datasource \
   -o jsonpath='{range .status.conditions[*]}{.type}={.status} {end}{"\n"}'   # Available=True Degraded=False
 
 # 4. The dashboard (app team)
-oc apply -k deploy/03-perses/dashboard
+helm upgrade --install perses-dashboards deploy/03-perses/dashboard -n hpa-demo
 oc -n hpa-demo get persesdashboard latency-api \
   -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}'
 #    "Starting reconciliation" right after creation is normal; it turns Available within a minute
@@ -551,14 +556,15 @@ It's worth calling out during the demo.
 
 ## CI/CD with Tekton (OpenShift Pipelines)
 
-Everything above deploys by hand. `deploy/04-cicd` and `deploy/envs` turn it into a
-GitOps delivery flow with three environments:
+Everything above deploys by hand. The `deploy/04-cicd` chart and the app chart's
+`values-dev.yaml`, `values-qa.yaml` and `values-prod.yaml` turn it into a GitOps delivery flow
+with three environments:
 
 | Environment | Namespace | Runs | Deployed by |
 |---|---|---|---|
 | dev | `hpa-demo-dev` | the latest build of `main` | image trigger on `hpa-demo-cicd/latency-api:latest` |
-| qa | `hpa-demo-qa` | the release being tested | release pipeline commits the digest to `deploy/envs/qa` |
-| prod | `hpa-demo` | the last release that passed qa | release pipeline commits the digest to `deploy/envs/prod` |
+| qa | `hpa-demo-qa` | the release being tested | release pipeline commits the digest to `deploy/01-app/values-qa.yaml` |
+| prod | `hpa-demo` | the last release that passed qa | release pipeline commits the digest to `deploy/01-app/values-prod.yaml` |
 
 ```
 push to main ──► hpa-demo-ci
@@ -572,7 +578,7 @@ git tag v1.2.0 ─► hpa-demo-release
 ```
 
 - **No webhooks needed.** The cluster usually isn't reachable from GitHub, so a CronJob
-  (`deploy/04-cicd/poller`) checks the repo every 3 minutes and starts the pipelines. The
+  (`deploy/04-cicd/poller/poll.py`) checks the repo every 3 minutes and starts the pipelines. The
   release pipeline's own digest commits say `[skip ci]`, so they don't start CI.
 - **Builds once, promotes the same image.** A release doesn't rebuild: it takes the image CI
   built for the tagged commit (`latency-api:<commit>`, tagged `latency-api:<release>` too), so
@@ -583,8 +589,8 @@ git tag v1.2.0 ─► hpa-demo-release
 - **The autoscaling gate** is this demo's own test: k6 ramps all three apps in qa
   (`LOAD_PEAK_RPS`, default 450 req/s each) while `scale-check` waits for every app to reach at
   least 2 ready replicas. If KEDA or the HPA doesn't scale, prod isn't touched.
-- **Argo CD shows what runs where.** qa and prod are plain kustomize overlays with an image digest;
-  every promotion is a commit saying which release went where.
+- **Argo CD shows what runs where.** qa and prod are the same Helm chart with a values file that
+  pins an image digest; every promotion is a commit saying which release went where.
 
 ### Cutting a release
 
@@ -606,11 +612,14 @@ pipeline from the console with `RELEASE` and `GIT_REVISION` set to the tag.
 2. In `hpa-demo-cicd`: ConfigMap `signing-pubkey` (key `cosign.pub`, the public key) and Secret
    `hpa-demo-git` (key `token`): a fine-grained GitHub token with **Contents: read and write**
    on this repo, so the release pipeline can push the digests.
-3. Point `GITHUB_REPO` (poller/cronjob.yaml) and the pipelines' `GIT_URL` at your fork.
-4. Deploy `deploy/04-cicd`, `deploy/envs/dev`, `deploy/envs/qa` and `deploy/envs/prod` (for
-   example as four Argo CD Applications named `hpa-demo-dev`, `hpa-demo-qa`, `hpa-demo-prod`
-   and `hpa-demo-cicd`; give the dev one an ignoreDifferences on the Deployments' image), plus
-   the KEDA controller from `deploy/02a-autoscaling-keda/controller`.
+3. Point the `deploy/04-cicd` chart at your fork: `git.url` and `github.repo` in its values.yaml.
+4. Deploy the `deploy/04-cicd` chart, and the `deploy/01-app` chart three times: with
+   `values-dev.yaml` into `hpa-demo-dev`, `values-qa.yaml` into `hpa-demo-qa` and `values-prod.yaml`
+   into `hpa-demo`. For example as four Argo CD Applications named `hpa-demo-cicd`, `hpa-demo-dev`,
+   `hpa-demo-qa` and `hpa-demo-prod` (the release pipeline refreshes the last two by name), each
+   with `destination.namespace` set and `source.helm.valueFiles`; give the dev one an
+   ignoreDifferences on the Deployments' image. Plus the KEDA controller from
+   `deploy/02a-autoscaling-keda/controller`.
 
 ## Tuning knobs
 
@@ -648,14 +657,14 @@ Run `./scripts/verify-metrics.sh` first. It checks each hop in order.
 ## Cleanup
 
 ```bash
-oc delete -k loadtest
-oc delete -k deploy/03-grafana/instance && oc delete -k deploy/03-grafana/operator   # if used
-oc delete -k deploy/03-perses/dashboard                                              # if used
+helm template loadtest loadtest | oc delete --ignore-not-found -f -
+helm uninstall grafana grafana-operator -n hpa-demo                   # if used
+helm uninstall perses-dashboards -n hpa-demo                          # if used
 oc delete -f deploy/03-perses/datasource/thanos-global-datasource.yaml               # if you created it
 # Optionally (platform-wide): the monitoring UIPlugin, then COO's subscription and CSV
-oc delete -k deploy/02c-cpu-hpa                                # if used
-oc delete -k deploy/02a-autoscaling-keda/scaledobject           # if used
-oc delete -k deploy/02b-autoscaling-prometheus-adapter/adapter  # if used (also removes APIServices)
-oc delete -k deploy/01-app
-# Optionally: KedaController, then the operator subscription and CSV in openshift-keda
+helm uninstall prometheus-adapter -n hpa-demo   # if used (also removes APIServices)
+helm uninstall hpa-demo -n hpa-demo             # the apps, ScaledObjects and HPAs
+oc delete project hpa-demo
+# Optionally: KedaController, then `helm uninstall keda-operator -n hpa-demo` (before deleting
+# the project) and the operator's CSV in openshift-keda
 ```

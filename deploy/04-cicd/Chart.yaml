@@ -1,0 +1,5 @@
+apiVersion: v2
+name: hpa-demo-cicd
+description: "CI/CD for the demo on OpenShift Pipelines: Tekton tasks, the CI and release pipelines, and the GitHub poller"
+type: application
+version: 1.0.0

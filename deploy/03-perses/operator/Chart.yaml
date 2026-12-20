@@ -1,0 +1,5 @@
+apiVersion: v2
+name: perses-operator
+description: "Red Hat Cluster Observability Operator (Perses dashboards in the console)"
+type: application
+version: 1.0.0

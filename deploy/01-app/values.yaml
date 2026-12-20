@@ -1,0 +1,51 @@
+# Defaults: the step-by-step demo in the README. One namespace (the release
+# namespace, e.g. `helm install hpa-demo deploy/01-app -n hpa-demo
+# --create-namespace`), built in-cluster from ./app with a BuildConfig, and the
+# autoscalers switched on one step at a time.
+# values-dev.yaml, values-qa.yaml and values-prod.yaml are the CI/CD environments
+# (see "CI/CD with Tekton" in the README), deployed by Argo CD.
+
+namespace:
+  # Render the Namespace object too. Off for `helm install --create-namespace`;
+  # on for Argo CD, which then owns the namespace.
+  create: false
+
+# In-cluster binary build: BuildConfig + ImageStream latency-api.
+#   oc -n hpa-demo start-build latency-api --from-dir=app --follow
+build:
+  enabled: true
+
+image:
+  # Defaults to the release namespace's ImageStream in the internal registry
+  # (what the BuildConfig pushes to). Using quay.io etc. instead? Set
+  # repository/tag (and build.enabled=false, imageTrigger.enabled=false).
+  repository: ""
+  tag: latest
+  # Set to pin an image by digest (sha256:...); takes precedence over tag.
+  digest: ""
+
+# Roll the Deployments automatically when a new image lands in an ImageStreamTag.
+imageTrigger:
+  enabled: true
+  imageStreamTag: latency-api:latest
+  # ImageStream namespace; empty = the release namespace
+  namespace: ""
+
+# Option A: KEDA ScaledObjects for latency-api (avg response time) and
+# concurrency-api (requests in progress). Needs the keda-operator chart and the
+# KedaController (deploy/02a-autoscaling-keda).
+keda:
+  enabled: false
+  # Thanos Querier's tenancy port: returns only the release namespace's series
+  serverAddress: https://thanos-querier.openshift-monitoring.svc.cluster.local:9092
+  latency:
+    # Off when latency-api uses Option B (prometheus-adapter + plain HPA) instead
+    enabled: true
+    thresholdMs: "200"
+  concurrency:
+    threshold: "10"
+
+# Standard autoscaling/v2 CPU HPA for cpu-api (the comparison baseline)
+cpuHpa:
+  enabled: false
+  averageUtilization: 70

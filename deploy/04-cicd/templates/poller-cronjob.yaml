@@ -1,0 +1,43 @@
+# Polls GitHub on a schedule (see poller/poll.py). To use your own fork, set
+# git.url and github.repo in values.yaml.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: poller
+  namespace: hpa-demo-cicd
+spec:
+  schedule: {{ .Values.poller.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 120
+      template:
+        spec:
+          serviceAccountName: poller
+          restartPolicy: Never
+          containers:
+            - name: poll
+              image: registry.access.redhat.com/ubi9/python-312@sha256:2555bda33c1cc13eeaa909bb4433909dd28d4ea6b9011775ac93a1c4784c0c4c
+              command: [python3, -I, /script/poll.py]
+              env:
+                - {name: GITHUB_REPO, value: {{ .Values.github.repo | quote }}}
+                - {name: BRANCH, value: {{ .Values.git.branch | quote }}}
+              resources:
+                requests: {cpu: 10m, memory: 64Mi}
+                limits: {memory: 128Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                runAsNonRoot: true
+                capabilities: {drop: [ALL]}
+                seccompProfile: {type: RuntimeDefault}
+              volumeMounts:
+                - {name: script, mountPath: /script, readOnly: true}
+                - {name: git-token, mountPath: /git, readOnly: true}
+          volumes:
+            - name: script
+              configMap: {name: poller-script}
+            - name: git-token
+              secret: {secretName: hpa-demo-git, optional: true}

@@ -1,0 +1,15 @@
+{{- /* One ConfigMap per dashboard JSON in dashboards/ (the GrafanaDashboards in
+       dashboard.yaml reference them by name). Regenerate the JSON with
+       scripts/dashboards/*.py; it is loaded as-is, not templated. */ -}}
+{{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
+{{- $file := base $path }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ trimSuffix ".json" $file }}
+  namespace: hpa-demo-grafana
+data:
+  {{ $file }}: |-
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}

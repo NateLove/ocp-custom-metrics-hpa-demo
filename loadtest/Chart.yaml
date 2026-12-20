@@ -1,0 +1,5 @@
+apiVersion: v2
+name: hpa-demo-loadtest
+description: "In-cluster test bench: k6 as a Job in its own namespace, hitting the app Services directly (no router in the path)"
+type: application
+version: 1.0.0

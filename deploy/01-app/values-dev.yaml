@@ -1,0 +1,19 @@
+# dev (namespace hpa-demo-dev): always the latest build of main. The CI pipeline
+# moves hpa-demo-cicd/latency-api:latest after each build and the image triggers
+# roll the three Deployments onto it, so dev needs no commits to Git (Argo CD
+# ignores the image field, see the Application).
+namespace:
+  create: true
+build:
+  enabled: false
+image:
+  repository: image-registry.openshift-image-registry.svc:5000/hpa-demo-cicd/latency-api
+  tag: latest
+imageTrigger:
+  enabled: true
+  imageStreamTag: latency-api:latest
+  namespace: hpa-demo-cicd
+keda:
+  enabled: true
+cpuHpa:
+  enabled: true

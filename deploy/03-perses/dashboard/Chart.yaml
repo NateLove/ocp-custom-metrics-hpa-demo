@@ -1,0 +1,5 @@
+apiVersion: v2
+name: perses-dashboards
+description: "The demo's PersesDashboards in the app namespace (each namespace is a Perses project)"
+type: application
+version: 1.0.0

@@ -1,0 +1,9 @@
+{{- if .Values.namespace.create }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    # Not strictly required for user-workload monitoring, but makes intent explicit
+    openshift.io/user-monitoring: "true"
+{{- end }}

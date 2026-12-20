@@ -1,0 +1,144 @@
+# Release: a git tag v* (started by the poller, or by hand with RELEASE and
+# GIT_REVISION set to the tag).
+#   find the tagged build's image -> verify its Chains signature + provenance ->
+#   re-scan -> deploy to qa -> smoke test -> autoscaling gate (k6 ramp while
+#   watching KEDA/HPA scale every app) -> deploy to prod -> smoke test
+# qa and prod are deployed by committing the digest to Git (the app chart's
+# values-<env>.yaml in deploy/01-app),
+# so Argo CD shows exactly which release each environment runs.
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: hpa-demo-release
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: RELEASE
+      description: The git tag, e.g. v1.2.0
+    - name: GIT_REVISION
+      description: Tag name or commit SHA of the tag
+    - name: GIT_URL
+      default: {{ .Values.git.url }}
+    - name: IMAGE_REPO
+      default: image-registry.openshift-image-registry.svc:5000/hpa-demo-cicd/latency-api
+    - {name: QA_NAMESPACE, default: hpa-demo-qa}
+    - {name: QA_ARGOCD_APP, default: hpa-demo-qa}
+    - {name: PROD_NAMESPACE, default: hpa-demo}
+    - {name: PROD_ARGOCD_APP, default: hpa-demo-prod}
+    - name: LOAD_PEAK_RPS
+      description: Peak req/s per app for the qa autoscaling gate
+      default: "450"
+  workspaces:
+    - name: source
+  tasks:
+    - name: clone
+      taskRef:
+        resolver: cluster
+        params:
+          - {name: kind, value: task}
+          - {name: name, value: git-clone}
+          - {name: namespace, value: openshift-pipelines}
+      params:
+        - {name: URL, value: $(params.GIT_URL)}
+        - {name: REVISION, value: $(params.GIT_REVISION)}
+        - {name: DEPTH, value: "0"}
+      workspaces:
+        - {name: output, workspace: source}
+
+    - name: resolve-image
+      runAfter: [clone]
+      taskRef: {name: resolve-release-image}
+      params:
+        - {name: RELEASE, value: $(params.RELEASE)}
+        - {name: IMAGE_REPO, value: $(params.IMAGE_REPO)}
+      workspaces:
+        - {name: source, workspace: source}
+
+    - name: verify-signature
+      runAfter: [resolve-image]
+      taskRef: {name: verify-signature}
+      params:
+        - {name: IMAGE, value: $(tasks.resolve-image.results.IMAGE)}
+
+    - name: scan
+      runAfter: [resolve-image]
+      taskRef: {name: trivy-scan}
+      params:
+        - {name: IMAGE, value: $(tasks.resolve-image.results.IMAGE)}
+
+    # ---- qa
+    - name: qa-deploy
+      runAfter: [verify-signature, scan]
+      taskRef: {name: promote}
+      params:
+        - {name: ENVIRONMENT, value: qa}
+        - {name: IMAGE_DIGEST, value: $(tasks.resolve-image.results.IMAGE_DIGEST)}
+        - {name: RELEASE, value: $(params.RELEASE)}
+        - {name: GIT_URL, value: $(params.GIT_URL)}
+        - {name: ARGOCD_APP, value: $(params.QA_ARGOCD_APP)}
+
+    - name: qa-rollout
+      runAfter: [qa-deploy]
+      taskRef: {name: wait-rollout}
+      params:
+        - {name: NAMESPACE, value: $(params.QA_NAMESPACE)}
+        - {name: IMAGE_DIGEST, value: $(tasks.resolve-image.results.IMAGE_DIGEST)}
+
+    - name: qa-smoke-test
+      runAfter: [qa-rollout]
+      taskRef: {name: k6}
+      params:
+        - {name: SCRIPT, value: loadtest/k6/smoke.js}
+        - name: TARGETS
+          value: http://latency-api.$(params.QA_NAMESPACE).svc:8080,http://concurrency-api.$(params.QA_NAMESPACE).svc:8080,http://cpu-api.$(params.QA_NAMESPACE).svc:8080
+      workspaces:
+        - {name: source, workspace: source}
+
+    # The autoscaling gate: load and watch run side by side
+    - name: qa-load-test
+      runAfter: [qa-smoke-test]
+      taskRef: {name: k6}
+      params:
+        - {name: SCRIPT, value: loadtest/k6/hpa-ramp.js}
+        - name: TARGETS
+          value: http://latency-api.$(params.QA_NAMESPACE).svc:8080,http://concurrency-api.$(params.QA_NAMESPACE).svc:8080,http://cpu-api.$(params.QA_NAMESPACE).svc:8080
+        - {name: PEAK_RPS, value: $(params.LOAD_PEAK_RPS)}
+        - {name: STEP_DURATION, value: 1m}
+        - {name: HOLD_DURATION, value: 2m}
+        - {name: COOLDOWN, value: 30s}
+      workspaces:
+        - {name: source, workspace: source}
+
+    - name: qa-autoscaling-gate
+      runAfter: [qa-smoke-test]
+      taskRef: {name: scale-check}
+      params:
+        - {name: NAMESPACE, value: $(params.QA_NAMESPACE)}
+
+    # ---- prod
+    - name: prod-deploy
+      runAfter: [qa-load-test, qa-autoscaling-gate]
+      taskRef: {name: promote}
+      params:
+        - {name: ENVIRONMENT, value: prod}
+        - {name: IMAGE_DIGEST, value: $(tasks.resolve-image.results.IMAGE_DIGEST)}
+        - {name: RELEASE, value: $(params.RELEASE)}
+        - {name: GIT_URL, value: $(params.GIT_URL)}
+        - {name: ARGOCD_APP, value: $(params.PROD_ARGOCD_APP)}
+
+    - name: prod-rollout
+      runAfter: [prod-deploy]
+      taskRef: {name: wait-rollout}
+      params:
+        - {name: NAMESPACE, value: $(params.PROD_NAMESPACE)}
+        - {name: IMAGE_DIGEST, value: $(tasks.resolve-image.results.IMAGE_DIGEST)}
+
+    - name: prod-smoke-test
+      runAfter: [prod-rollout]
+      taskRef: {name: k6}
+      params:
+        - {name: SCRIPT, value: loadtest/k6/smoke.js}
+        - name: TARGETS
+          value: http://latency-api.$(params.PROD_NAMESPACE).svc:8080,http://concurrency-api.$(params.PROD_NAMESPACE).svc:8080,http://cpu-api.$(params.PROD_NAMESPACE).svc:8080
+      workspaces:
+        - {name: source, workspace: source}

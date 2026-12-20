@@ -1,0 +1,5 @@
+apiVersion: v2
+name: prometheus-adapter
+description: "Community prometheus-adapter serving custom.metrics.k8s.io from Thanos Querier (not supported by Red Hat; demo only)"
+type: application
+version: 1.0.0

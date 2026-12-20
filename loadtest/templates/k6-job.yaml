@@ -1,0 +1,62 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6-hpa-ramp
+  namespace: hpa-demo-loadtest
+  labels:
+    app: k6-loadtest
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: k6-loadtest
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          image: {{ .Values.image }}
+          args: ["run", "/scripts/hpa-ramp.js"]
+          env:
+            # Set in values.yaml (targets, peakRps, ...)
+            - name: TARGETS
+              value: {{ join "," .Values.targets | quote }}
+            - name: PEAK_RPS
+              value: {{ .Values.peakRps | quote }}
+            - name: STEP_DURATION
+              value: {{ .Values.stepDuration | quote }}
+            - name: HOLD_DURATION
+              value: {{ .Values.holdDuration | quote }}
+            - name: COOLDOWN
+              value: {{ .Values.cooldown | quote }}
+            - name: K6_NO_USAGE_REPORT
+              value: "true"
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: "1"
+              memory: 512Mi
+            limits:
+              cpu: "3"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: scripts
+          configMap:
+            name: k6-scripts
+        - name: tmp
+          emptyDir: {}

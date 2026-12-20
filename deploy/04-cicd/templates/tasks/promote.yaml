@@ -1,0 +1,64 @@
+# GitOps promotion: writes the image digest into the app chart's values file for
+# <ENVIRONMENT> (deploy/01-app/values-<ENVIRONMENT>.yaml) on the
+# main branch (a "[skip ci]" commit, so CI doesn't rebuild), then asks Argo CD to
+# refresh that environment's Application instead of waiting for its next poll.
+# Needs Secret hpa-demo-git (key: token) with push access to the repo.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: promote
+  namespace: hpa-demo-cicd
+spec:
+  params:
+    - name: ENVIRONMENT
+      description: qa or prod (deploy/01-app/values-<ENVIRONMENT>.yaml)
+    - name: IMAGE_DIGEST
+    - name: RELEASE
+    - name: GIT_URL
+    - {name: GIT_BRANCH, default: {{ .Values.git.branch }}}
+    - name: ARGOCD_APP
+      description: Argo CD Application of that environment (namespace openshift-gitops)
+  results:
+    - name: COMMIT
+  volumes:
+    - name: git-token
+      secret: {secretName: hpa-demo-git}
+  steps:
+    - name: commit
+      image: registry.redhat.io/openshift-pipelines/pipelines-git-init-rhel9@sha256:00ac90f71d893d8fb2453f62e69251c14db4d8013f067392f5ed2b455a8f00aa
+      env:
+        - {name: HOME, value: /tmp}
+        - {name: ENVIRONMENT, value: $(params.ENVIRONMENT)}
+        - {name: DIGEST, value: $(params.IMAGE_DIGEST)}
+        - {name: RELEASE, value: $(params.RELEASE)}
+        - {name: GIT_URL, value: $(params.GIT_URL)}
+        - {name: BRANCH, value: $(params.GIT_BRANCH)}
+      volumeMounts:
+        - {name: git-token, mountPath: /git, readOnly: true}
+      script: |
+        #!/bin/sh
+        set -eu
+        # The token goes to git through a credential helper, never in a URL or log
+        git config --global credential.helper '!f() { echo username=x-access-token; echo "password=$(cat /git/token)"; }; f'
+        git config --global user.name "hpa-demo pipeline"
+        git config --global user.email "hpa-demo-pipeline@users.noreply.github.com"
+        git clone -q --depth 20 --branch "$BRANCH" "$GIT_URL" /tmp/repo
+        cd /tmp/repo
+        f="deploy/01-app/values-$ENVIRONMENT.yaml"
+        for attempt in 1 2 3 4 5; do
+          sed -i -E "s|^(  digest: )sha256:[0-9a-f]{64}.*|\1$DIGEST # release: $RELEASE|" "$f"
+          if git diff --quiet; then echo "$ENVIRONMENT already runs $DIGEST"; break; fi
+          git commit -q -am "[skip ci] Promote $RELEASE to $ENVIRONMENT" -m "Image: $DIGEST"
+          if git push -q origin "HEAD:$BRANCH"; then echo "pushed $(git rev-parse --short HEAD): $RELEASE -> $ENVIRONMENT"; break; fi
+          [ "$attempt" = 5 ] && { echo "push failed 5 times"; exit 1; }
+          sleep 5; git fetch -q origin "$BRANCH"; git reset -q --hard "origin/$BRANCH"
+        done
+        git rev-parse HEAD | tr -d '\n' > $(results.COMMIT.path)
+    - name: refresh-argocd
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+      env:
+        - {name: APP, value: $(params.ARGOCD_APP)}
+      script: |
+        #!/bin/bash
+        set -eu
+        oc -n openshift-gitops annotate application "$APP" argocd.argoproj.io/refresh=normal --overwrite
