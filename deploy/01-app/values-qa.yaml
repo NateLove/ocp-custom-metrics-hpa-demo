@@ -7,7 +7,7 @@ build:
 image:
   repository: image-registry.openshift-image-registry.svc:5000/hpa-demo-cicd/latency-api
   # The promote task rewrites this line (keep it on one line, two-space indent)
-  digest: sha256:035854974249b1cc42b451d2b86be02b52dd877f83b8ead43bef43d229878cd9 # release: v1.0.0
+  digest: sha256:6aea779a7693ff20c88a8070d4bb1ccc268395b1ecf3a05b2d0b9a6ec5d11632 # release: v1.0.1
 imageTrigger:
   enabled: false
 keda:
